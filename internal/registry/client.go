@@ -138,23 +138,23 @@ type ImageInfo struct {
 // platforms the image did offer so users know what went wrong.
 var ErrNoMatchingPlatform = errors.New("image has no matching platform for host")
 
-// Pull fetches an image for the host platform, flattens its layers into
-// stagingDir as a full rootfs, and returns the image's digest + entrypoint.
-//
-// Manifest list behavior: inspect the list, select the entry matching
-// runtime.GOOS + runtime.GOARCH, pull that specific image. If no entry
-// matches, return ErrNoMatchingPlatform with the offered platforms listed.
-//
-// Single-manifest behavior: verify the image's declared OS/arch matches
-// the host; pull directly. Mismatch is reported through the same error.
-//
-// Layer extraction uses go-containerregistry's mutate.Extract, which
-// applies overlayfs-style whiteouts. The result is a flat filesystem the
-// shim builder can mark as the package's rootfs without further processing.
-//
-// On failure, partial files may remain under stagingDir. Callers are
-// expected to own that directory and clean it up on error; Pull does not.
-func (c *Client) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) (*ImageInfo, error) {
+// ResolvedImage is the light-weight result of resolving a reference:
+// the tag-resolved digest, the platform child, the image config's
+// entrypoint, and the internal handle needed to extract content later.
+// Produced by ResolveDescriptor (manifest/config reads only — no layer
+// fetches, no filesystem writes); consumed by ExtractImage after
+// signature verification has passed.
+type ResolvedImage struct {
+	Info ImageInfo
+	img  v1.Image
+}
+
+// ResolveDescriptor resolves a reference to its tag-resolved digest and
+// platform child WITHOUT fetching layers or writing anything to disk.
+// Only manifests and the image config are read (into memory). This is
+// the pre-verification half of Pull: callers verify the returned digests
+// before calling ExtractImage.
+func (c *Client) ResolveDescriptor(ctx context.Context, ref *ResolvedRef) (*ResolvedImage, error) {
 	if err := util.SupportedPlatform(); err != nil {
 		return nil, err
 	}
@@ -182,23 +182,49 @@ func (c *Client) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) 
 		return nil, err
 	}
 
-	rc := mutate.Extract(img)
-	defer rc.Close()
-	if err := extractTar(rc, stagingDir); err != nil {
-		return nil, fmt.Errorf("extract rootfs: %w", err)
-	}
-
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("image config: %w", err)
 	}
 
-	return &ImageInfo{
-		Digest:      topDigest,
-		ChildDigest: childDigest,
-		Entrypoint:  cfg.Config.Entrypoint,
-		Platform:    platform,
+	return &ResolvedImage{
+		Info: ImageInfo{
+			Digest:      topDigest,
+			ChildDigest: childDigest,
+			Entrypoint:  cfg.Config.Entrypoint,
+			Platform:    platform,
+		},
+		img: img,
 	}, nil
+}
+
+// ExtractImage flattens the resolved image's layers into stagingDir.
+// Callers MUST have verified the image's signature (against
+// ResolvedImage.Info.Digest) before calling this — this is the step
+// that lets registry-controlled bytes touch the filesystem.
+func (c *Client) ExtractImage(res *ResolvedImage, stagingDir string) error {
+	rc := mutate.Extract(res.img)
+	defer rc.Close()
+	if err := extractTar(rc, stagingDir); err != nil {
+		return fmt.Errorf("extract rootfs: %w", err)
+	}
+	return nil
+}
+
+// Pull resolves a reference and extracts it in one step. Convenience
+// wrapper over ResolveDescriptor + ExtractImage for tests and for
+// callers that don't gate on verification. InstallPackage deliberately
+// does NOT use this — see the install flow (verify before extract).
+func (c *Client) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) (*ImageInfo, error) {
+	res, err := c.ResolveDescriptor(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.ExtractImage(res, stagingDir); err != nil {
+		return nil, err
+	}
+	info := res.Info
+	return &info, nil
 }
 
 // resolveImage turns a descriptor (which may be a manifest list or a
