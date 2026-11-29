@@ -1,0 +1,136 @@
+# Post-submit design-adherence gate: install, verify, run, drift-check,
+# and reconcile against the REAL ecosystem (Chainguard's live catalog,
+# real cosign bundles, real TUF root) on every push to main, plus a
+# weekly schedule to catch registry/sigstore-side drift with no code
+# changes. This is the standing check that the README's core claim —
+# "verified installs from signed container images" — stays true.
+#
+# Linux runs the full happy path (Chainguard's catalog is linux-only by
+# ecosystem reality). macOS asserts the honest-platform-error path: the
+# same command must fail with ErrNoMatchingPlatform, not something
+# else. Same commands, same expectations, platform-honest outcomes.
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1" # weekly, Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            happy_path: "true"
+          - os: macos-latest
+            happy_path: "false"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: go build -o dz ./cmd/dropzone
+
+      - name: Version renders
+        run: ./dz version
+
+      - name: PATH setup
+        run: |
+          ./dz path setup
+          echo "$HOME/.dropzone/bin" >> "$GITHUB_PATH"
+
+      # ----- Linux: the full verified-install story -----
+      - name: Install jq (verified)
+        if: matrix.happy_path == 'true'
+        run: |
+          ./dz install jq 2>&1 | tee install.log
+          grep -q "Installed jq" install.log
+          grep -q "Signed by:" install.log
+
+      - name: Run the installed tool
+        if: matrix.happy_path == 'true'
+        run: |
+          echo '{"hello": "world"}' | jq -r .hello | grep -qx world
+
+      - name: Metadata records verification
+        if: matrix.happy_path == 'true'
+        run: |
+          cat "$HOME/.dropzone/packages/jq/"*/metadata.json
+          jq -e '.signature_verified == true' "$HOME/.dropzone/packages/jq/"*/metadata.json
+
+      # Regression canary for #1: an unchanged multi-arch tag must NOT
+      # report same-tag drift. If this fails, install/update digest
+      # identity has diverged again.
+      - name: Drift check is clean on unchanged tags
+        if: matrix.happy_path == 'true'
+        run: |
+          ./dz update --check 2>&1 | tee update.log
+          cat update.log
+          if grep -qE "same-tag rebuild|newer tag" update.log; then
+            echo "::error::drift reported for an unchanged tag (digest identity regression)"
+            exit 1
+          fi
+
+      - name: Doctor is clean
+        if: matrix.happy_path == 'true'
+        run: |
+          ./dz doctor | tee doctor.log
+          cat doctor.log
+          if grep -qE "Orphan|Broken|missing" doctor.log; then
+            echo "::error::doctor reported drift"
+            exit 1
+          fi
+
+      - name: Remove cleanly
+        if: matrix.happy_path == 'true'
+        run: |
+          ./dz remove jq
+          test ! -e "$HOME/.dropzone/bin/jq"
+          ./dz doctor
+
+      # ----- macOS: the honest platform-error path -----
+      - name: Linux-only image fails with a platform error
+        if: matrix.happy_path == 'false'
+        run: |
+          set +e
+          out=$(./dz install jq 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit=$code"
+          if [ "$code" -eq 0 ]; then
+            echo "::error::chainguard/jq installed on darwin — platform gate broke"
+            exit 1
+          fi
+          case "$out" in
+            *"no matching platform"*) echo "OK: honest platform error";;
+            *) echo "::error::unexpected failure (want ErrNoMatchingPlatform): $out"; exit 1;;
+          esac
+
+      - name: Doctor is clean (macOS)
+        if: matrix.happy_path == 'false'
+        run: ./dz doctor
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.os }}
+          path: |
+            install.log
+            update.log
+            doctor.log
+          if-no-files-found: ignore
+          retention-days: 7
