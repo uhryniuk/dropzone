@@ -21,7 +21,7 @@ func CopyFile(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open source file: %w", err)
 	}
-	defer sourceFile.Close()
+	defer func() { _ = sourceFile.Close() }()
 
 	// Ensure destination directory exists
 	destDir := filepath.Dir(dest)
@@ -33,7 +33,12 @@ func CopyFile(src, dest string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create destination file: %w", err)
 	}
-	defer destFile.Close()
+	defer func() {
+		// Close errors matter on the write side: unflushed data lost.
+		if cerr := destFile.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("failed to close destination file: %w", cerr)
+		}
+	}()
 
 	if _, err = io.Copy(destFile, sourceFile); err != nil {
 		return fmt.Errorf("failed to copy file content: %w", err)

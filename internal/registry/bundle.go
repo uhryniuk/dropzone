@@ -91,7 +91,6 @@ func (c *Client) FetchBundle(ctx context.Context, ref ResolvedRef, imageDigest s
 	}
 
 	tryDigests := append([]string{imageDigest}, fallbackDigests...)
-	var lastErr error
 	for _, digest := range tryDigests {
 		if digest == "" {
 			continue
@@ -101,8 +100,6 @@ func (c *Client) FetchBundle(ctx context.Context, ref ResolvedRef, imageDigest s
 			return b, nil
 		} else if !errors.Is(err, ErrBundleNotFound) {
 			return SignatureBundle{}, err
-		} else {
-			lastErr = err
 		}
 
 		if b, err := c.fetchReferrersBundle(ctx, repo, digest); err == nil {
@@ -110,14 +107,9 @@ func (c *Client) FetchBundle(ctx context.Context, ref ResolvedRef, imageDigest s
 			return b, nil
 		} else if !errors.Is(err, ErrBundleNotFound) {
 			return SignatureBundle{}, err
-		} else {
-			lastErr = err
 		}
 	}
-	if lastErr == nil {
-		lastErr = ErrBundleNotFound
-	}
-	return SignatureBundle{}, lastErr
+	return SignatureBundle{}, ErrBundleNotFound
 }
 
 // fetchSidecarBundle pulls the cosign sidecar manifest at
@@ -260,7 +252,7 @@ func readLayerBytes(layer v1.Layer) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	var buf bytes.Buffer
 	if _, err := io.Copy(&buf, rc); err != nil {
 		return nil, err

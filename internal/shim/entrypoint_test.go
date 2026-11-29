@@ -24,7 +24,7 @@ func writeHostBinary(t *testing.T, dest string) {
 	if err != nil {
 		t.Fatalf("open self: %v", err)
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -33,7 +33,7 @@ func writeHostBinary(t *testing.T, dest string) {
 	if err != nil {
 		t.Fatalf("create dest: %v", err)
 	}
-	defer dst.Close()
+	defer func() { _ = dst.Close() }()
 
 	if _, err := io.Copy(dst, src); err != nil {
 		t.Fatalf("copy: %v", err)
@@ -196,7 +196,7 @@ func mutateELFMachine(t *testing.T, path string, machine elf.Machine) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	// e_machine is at offset 0x12 for both ELF32 and ELF64 (after
 	// EI_NIDENT + e_type, each 16B + 2B). It's a 2-byte little-endian

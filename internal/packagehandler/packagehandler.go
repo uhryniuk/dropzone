@@ -187,7 +187,7 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
-	defer os.RemoveAll(staging)
+	defer func() { _ = os.RemoveAll(staging) }()
 
 	// Attestation fetch: best-effort, only meaningful for verified
 	// signatures (otherwise the attestations have no trust root). Failure
@@ -424,7 +424,7 @@ func annotatePullError(err error, registryURL string) error {
 	if !strings.Contains(registryURL, "cgr.dev") {
 		return err
 	}
-	return fmt.Errorf(
+	return fmt.Errorf( //nolint:staticcheck // multi-line user hint; punctuation intentional
 		"%w\n\n"+
 			"Chainguard's catalog requires a free login. If you have chainctl installed:\n"+
 			"    chainctl auth login\n"+

@@ -91,7 +91,7 @@ func extractTar(r io.Reader, dest string) error {
 				return fmt.Errorf("mkdir %s: %w", hdr.Name, err)
 			}
 
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			resolved, err := e.resolvePath(rel)
 			if err != nil {
 				return fmt.Errorf("tar entry %q: %w", hdr.Name, err)

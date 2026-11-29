@@ -29,10 +29,6 @@ func writeJSON(out io.Writer, v any) error {
 
 const version = "v0.0.1-dev"
 
-// errNotReimplemented is kept for commands that haven't been wired to
-// real implementations yet. See docs/roadmap.md for the phase schedule.
-var errNotReimplemented = errors.New("not yet reimplemented after design pivot; see docs/roadmap.md")
-
 // SetupCommands configures the CLI commands.
 func (a *App) SetupCommands() *cobra.Command {
 	rootCmd := &cobra.Command{
@@ -550,7 +546,7 @@ func renderUpdateTable(out io.Writer, infos []packagehandler.UpdateInfo) {
 			fmt.Fprintf(w, "%s\t%s\tup to date\t-\n", u.Name, installed)
 		}
 	}
-	w.Flush()
+	_ = w.Flush() // render-only
 }
 
 // confirm prompts the user with msg [y/N]; returns true on "y"/"yes".

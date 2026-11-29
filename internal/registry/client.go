@@ -204,7 +204,7 @@ func (c *Client) ResolveDescriptor(ctx context.Context, ref *ResolvedRef) (*Reso
 // that lets registry-controlled bytes touch the filesystem.
 func (c *Client) ExtractImage(res *ResolvedImage, stagingDir string) error {
 	rc := mutate.Extract(res.img)
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	if err := extractTar(rc, stagingDir); err != nil {
 		return fmt.Errorf("extract rootfs: %w", err)
 	}

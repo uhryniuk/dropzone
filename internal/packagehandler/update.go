@@ -306,9 +306,3 @@ func (h *PackageHandler) ApplyUpdate(ctx context.Context, name, targetTag string
 	}
 	return h.InstallPackage(ctx, ref, opts)
 }
-
-// resolveRegistryFromName is a small shim used by tests when they need
-// to construct a ResolvedRef without the manager. Not used by prod code.
-func (h *PackageHandler) resolveRegistryFromName(p localstore.PackageMetadata) (*registry.Registry, error) {
-	return h.registries.Get(p.Registry)
-}

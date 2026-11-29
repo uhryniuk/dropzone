@@ -195,9 +195,14 @@ func (h *HostIntegrator) SetupShellRC() (bool, string, error) {
 	if err != nil {
 		return false, rc, fmt.Errorf("open rc file: %w", err)
 	}
-	defer f.Close()
 	if _, err := io.WriteString(f, block); err != nil {
+		_ = f.Close()
 		return false, rc, fmt.Errorf("append to rc: %w", err)
+	}
+	// Close errors matter here: a failed close can mean truncated rc
+	// content (unflushed buffer lost). Surfacing beats silent corruption.
+	if err := f.Close(); err != nil {
+		return false, rc, fmt.Errorf("close rc file: %w", err)
 	}
 	return true, rc, nil
 }
