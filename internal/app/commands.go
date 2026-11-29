@@ -41,7 +41,7 @@ func (a *App) SetupCommands() *cobra.Command {
 		Use:           "dropzone",
 		Short:         "Install binaries from signed OCI images",
 		SilenceUsage:  true,
-		SilenceErrors: false,
+		SilenceErrors: true, // main.go renders errors once
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// `version` stays lightweight — no init, no disk touch.
 			if cmd.Name() == "version" {
@@ -588,10 +588,30 @@ for a known image instead.`,
 			}
 			names, err := a.RegistryManager.Catalog(cmd.Context(), registryName, false)
 			if err != nil {
+				if errors.Is(err, registry.ErrCatalogAuth) {
+					fmt.Fprintf(cmd.OutOrStdout(),
+						"Registry %q requires authentication to list its catalog.\nRun: dz login %s\n",
+						registryName, func() string {
+							if reg, err := a.RegistryManager.Get(registryName); err == nil && reg.URL != "" {
+								host := reg.URL
+								if i := strings.Index(host, "/"); i >= 0 {
+									host = host[:i]
+								}
+								return host
+							}
+							return registryName
+						}())
+					return nil
+				}
 				if errors.Is(err, registry.ErrCatalogUnavailable) {
 					fmt.Fprintf(cmd.OutOrStdout(),
 						"Registry %q does not expose /v2/_catalog. Use `dz tags <image>` to list tags for a specific image.\n",
 						registryName)
+					if registryName == a.Config.DefaultRegistry {
+						fmt.Fprintf(cmd.OutOrStdout(),
+							"tip: search targets the default registry (%s). Point --registry at a host that exposes a catalog, e.g.: dz search dilly/ --registry git.greatape.dev\n",
+							registryName)
+					}
 					return nil
 				}
 				return err
