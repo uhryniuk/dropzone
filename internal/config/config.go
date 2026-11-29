@@ -48,6 +48,13 @@ type Config struct {
 	DefaultRegistry string           `yaml:"default_registry"`
 	Registries      []RegistryConfig `yaml:"registries"`
 
+	// Retention controls how many digest directories are kept per
+	// package after a successful install/update:
+	//   "" / "keep_previous" (default): current + the most recent prior
+	//       digest dir (rollback stays available; older dirs pruned).
+	//   "keep_all": never prune (accumulates disk usage).
+	Retention string `yaml:"retention,omitempty"`
+
 	// AlwaysAllowUnsigned, when true, behaves as if every `dz install`
 	// invocation passed `--allow-unsigned`. Lets users opt out of the
 	// per-install flag when they're knowingly running against

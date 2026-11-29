@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +39,19 @@ type PackageHandler struct {
 	registries *registry.Manager
 	verifier   *cosign.Verifier
 	out        io.Writer
+	// retention is "keep_previous" (default) or "keep_all". See Config.Retention.
+	retention string
+}
+
+// SetRetention configures digest-dir retention ("keep_previous" or
+// "keep_all"). Empty or unknown values default to keep_previous.
+func (h *PackageHandler) SetRetention(mode string) {
+	switch mode {
+	case "keep_all":
+		h.retention = "keep_all"
+	default:
+		h.retention = "keep_previous"
+	}
 }
 
 // New constructs a PackageHandler. The registry manager and verifier are
@@ -230,6 +244,18 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		return nil, fmt.Errorf("install wrapper: %w", err)
 	}
 
+	// Retention: keep current + the most recent prior digest dir (so
+	// dz rollback always has a candidate); prune older ones. Never runs
+	// for keep_all.
+	if h.retention != "keep_all" {
+		if pruned, err := h.pruneOldDigestDirs(pkgName, digestDir); err != nil {
+			// Pruning is best-effort hygiene; never fail the install.
+			util.LogDebug("prune %s: %v", pkgName, err)
+		} else if pruned > 0 {
+			util.LogInfo("Pruned %d old digest dir(s) for %s", pruned, pkgName)
+		}
+	}
+
 	util.LogInfo("Installed %s (digest %s)", pkgName, info.Digest)
 	return &InstallResult{
 		Name:              pkgName,
@@ -405,6 +431,49 @@ func annotatePullError(err error, registryURL string) error {
 			"    chainctl auth configure-docker\n"+
 			"Then re-run dz install. Sessions are short-lived; if you've authenticated before, run those two commands again to refresh.",
 		err)
+}
+
+// pruneOldDigestDirs removes digest directories beyond the retention
+// window: current (excluded by caller naming it) plus the single most
+// recent prior dir (by metadata InstalledAt). Returns the count pruned.
+func (h *PackageHandler) pruneOldDigestDirs(pkgName, currentDir string) (int, error) {
+	dirs, err := h.store.ListDigestDirs(pkgName)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		dir  string
+		when time.Time
+	}
+	keep := map[string]bool{currentDir: true}
+	var priors []candidate
+	for _, d := range dirs {
+		if d == currentDir {
+			keep[d] = true
+			continue
+		}
+		when := time.Time{}
+		if m, err := h.store.GetMetadataForDigestDir(pkgName, d); err == nil {
+			when = m.InstalledAt
+		}
+		priors = append(priors, candidate{dir: d, when: when})
+	}
+	if len(priors) <= 1 {
+		return 0, nil
+	}
+	sort.Slice(priors, func(i, j int) bool { return priors[i].when.After(priors[j].when) })
+	keep[priors[0].dir] = true // most recent prior survives for rollback
+	pruned := 0
+	for _, c := range priors[1:] {
+		if keep[c.dir] {
+			continue
+		}
+		if err := h.store.RemoveDigestDir(pkgName, c.dir); err != nil {
+			return pruned, err
+		}
+		pruned++
+	}
+	return pruned, nil
 }
 
 // validatePackageName rejects local package names that would break the
