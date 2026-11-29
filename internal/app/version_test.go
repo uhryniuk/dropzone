@@ -38,3 +38,28 @@ func TestVersionCommand(t *testing.T) {
 //   - registries: cli_registries_test.go
 //   - update:     cli_update_test.go
 // Plus per-package unit tests for the underlying logic.
+
+// The released binary gets Version/Commit/Date via -ldflags (goreleaser,
+// Dockerfile ARG). The version command must render whatever was
+// injected, not a hardcoded constant.
+func TestVersionRendersInjectedIdentity(t *testing.T) {
+	oldV, oldC, oldD := Version, Commit, Date
+	Version, Commit, Date = "v9.9.9", "abc1234", "2026-11-29"
+	defer func() { Version, Commit, Date = oldV, oldC, oldD }()
+
+	out := &bytes.Buffer{}
+	a := New()
+	cmd := a.SetupCommands()
+	cmd.SetOut(out)
+	cmd.SetArgs([]string{"version"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("version failed: %v", err)
+	}
+
+	rendered := out.String()
+	for _, want := range []string{"v9.9.9", "abc1234", "2026-11-29", "dropzone"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("version output %q missing %q", rendered, want)
+		}
+	}
+}

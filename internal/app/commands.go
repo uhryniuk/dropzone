@@ -27,7 +27,13 @@ func writeJSON(out io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-const version = "v0.0.1-dev"
+// Build identity, injected via -ldflags by goreleaser and the
+// Dockerfile. Defaults describe a source build.
+var (
+	Version = "v0.0.0-dev"
+	Commit  = "unknown"
+	Date    = "unknown"
+)
 
 // SetupCommands configures the CLI commands.
 func (a *App) SetupCommands() *cobra.Command {
@@ -204,7 +210,7 @@ func (a *App) newVersionCommand() *cobra.Command {
 		Use:   "version",
 		Short: "Print the dropzone version",
 		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Fprintf(cmd.OutOrStdout(), "dropzone %s\n", version)
+			fmt.Fprintf(cmd.OutOrStdout(), "dropzone %s (commit %s, built %s)\n", Version, Commit, Date)
 		},
 	}
 }

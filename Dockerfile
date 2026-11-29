@@ -34,9 +34,12 @@ COPY . .
 # CGO off so the binary is fully static and can run on a scratch-like
 # base. The trimpath / -s -w combo strips paths and debug info to
 # keep the binary small.
+# Version identity for `dz version` inside the image; override with
+# --build-arg VERSION=... when building.
+ARG VERSION=v0.0.0-docker
 RUN CGO_ENABLED=0 go build \
         -trimpath \
-        -ldflags="-s -w" \
+        -ldflags="-s -w -X github.com/uhryniuk/dropzone/internal/app.Version=${VERSION}" \
         -o /out/dz \
         ./cmd/dropzone
 
