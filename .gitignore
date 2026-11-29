@@ -35,3 +35,4 @@ go.work.sum
 # Local development checkpoints / scratch notes (not committed)
 CHECKPOINT.md
 SCRATCH.md
+.DS_Store

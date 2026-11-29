@@ -49,8 +49,18 @@ type PackageMetadata struct {
 	// registry against this path; wrappers use Name.
 	Image string `json:"image,omitempty"`
 	Tag   string `json:"tag"`
-	// Digest is the resolved digest at install time.
+	// Digest is the resolved digest at install time: the tag-resolved
+	// digest (index digest for manifest lists) — the identity that was
+	// signature-verified and that update checks compare against.
 	Digest string `json:"digest"`
+	// IndexDigest is a post-v0.2 alias recording the tag-resolved digest
+	// explicitly. Older metadata (v0.1) carries only Digest, which held
+	// the platform-child digest for multi-arch images; update checks
+	// fall back to Digest when this is empty.
+	IndexDigest string `json:"index_digest,omitempty"`
+	// ChildDigest is the platform-specific manifest digest that was
+	// extracted. Equal to Digest for single-platform images.
+	ChildDigest string `json:"child_digest,omitempty"`
 	// Registry is the configured-name or hostname-shaped registry
 	// identifier the install came from. Hostname-shaped values
 	// (containing a dot or colon) survive across runs even when no

@@ -115,7 +115,10 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	}
 
 	// Verification: hard gate before any persistent state changes.
-	verifyResult, err := h.verifyImage(ctx, resolved, info.Digest, opts)
+	// Binds the tag-resolved digest (info.Digest); bundle lookup falls
+	// back to the platform-child digest (info.ChildDigest) for
+	// publishers that sign per-platform (Chainguard convention).
+	verifyResult, err := h.verifyImage(ctx, resolved, info.Digest, info.ChildDigest, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +128,7 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	// here never blocks the install; we just skip the surfacing.
 	var atts *cosign.Attestations
 	if verifyResult.verified {
-		raws, ferr := h.registries.Client().FetchAttestations(ctx, *resolved, info.Digest)
+		raws, ferr := h.registries.Client().FetchAttestations(ctx, *resolved, info.Digest, info.ChildDigest)
 		if ferr == nil {
 			atts = cosign.SummarizeAttestations(raws)
 		}
@@ -157,6 +160,8 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		Image:             resolved.Image,
 		Tag:               resolved.Tag,
 		Digest:            info.Digest,
+		IndexDigest:       info.Digest,
+		ChildDigest:       info.ChildDigest,
 		Registry:          resolved.Registry.Name,
 		Entrypoint:        info.Entrypoint,
 		Platform:          info.Platform,
@@ -203,7 +208,13 @@ type verifyOutcome struct {
 // verifyImage decides whether the install can proceed based on the
 // registry's policy, the available signature bundle, and the user's
 // --allow-unsigned choice. See InstallPackage doc for the truth table.
-func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.ResolvedRef, digest string, opts InstallOptions) (verifyOutcome, error) {
+//
+// indexDigest is the tag-resolved digest (canonical identity); childDigest
+// is the platform-specific digest (may equal indexDigest for
+// single-platform images). The signature bundle is looked up against the
+// index digest first and the child digest as fallback; verification binds
+// against whichever digest the bundle was found for.
+func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.ResolvedRef, indexDigest, childDigest string, opts InstallOptions) (verifyOutcome, error) {
 	policy := ref.Registry.CosignPolicy
 
 	// Registry has no policy: install only with explicit user opt-in.
@@ -227,14 +238,18 @@ func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.Resolved
 	}
 
 	util.LogInfo("Fetching signature bundle...")
-	bundleJSON, err := h.registries.Client().FetchBundle(ctx, *ref, digest)
+	bundleJSON, err := h.registries.Client().FetchBundle(ctx, *ref, indexDigest, childDigest)
 	if err != nil {
 		if errors.Is(err, registry.ErrBundleNotFound) {
 			return verifyOutcome{}, fmt.Errorf(
 				"no signature bundle for %s@%s. The image is unsigned or this registry doesn't carry signatures here",
-				ref.Image, digest)
+				ref.Image, indexDigest)
 		}
 		return verifyOutcome{}, fmt.Errorf("fetch bundle: %w", err)
+	}
+	boundDigest := bundleJSON.BoundDigest
+	if boundDigest == "" {
+		boundDigest = indexDigest
 	}
 
 	util.LogInfo("Verifying signature against %s policy...", ref.Registry.Name)
@@ -248,15 +263,16 @@ func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.Resolved
 		// Cosign legacy signature: Rekor inclusion proof in the bundle
 		// annotation, signature/cert in sibling annotations, payload in
 		// the layer blob. Convert into a Sigstore protobuf bundle and
-		// verify through the same code path.
+		// verify through the same code path. The payload binding is
+		// checked against the digest the bundle was found for.
 		res, err = h.verifier.VerifyLegacy(cosign.LegacyParts{
 			Bundle:         bundleJSON.Legacy.Bundle,
 			SignatureB64:   bundleJSON.Legacy.SignatureB64,
 			CertificatePEM: bundleJSON.Legacy.CertificatePEM,
 			Payload:        bundleJSON.Legacy.Payload,
-		}, digest, cp)
+		}, boundDigest, cp)
 	case len(bundleJSON.Modern) > 0:
-		res, err = h.verifier.Verify(bundleJSON.Modern, digest, cp)
+		res, err = h.verifier.Verify(bundleJSON.Modern, boundDigest, cp)
 	default:
 		return verifyOutcome{}, fmt.Errorf("bundle fetch returned no payload")
 	}

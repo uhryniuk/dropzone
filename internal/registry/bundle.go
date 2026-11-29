@@ -29,6 +29,12 @@ var ErrBundleNotFound = errors.New("no signature bundle for image")
 //
 // Exactly one of Modern or Legacy is populated per call.
 type SignatureBundle struct {
+	// BoundDigest is the image digest the returned bundle was found for —
+	// the digest whose sidecar tag (or referrer) yielded the signature.
+	// Verification must bind against THIS digest (the legacy path checks
+	// the simple-signing payload against it; the modern path uses it as
+	// the artifact digest).
+	BoundDigest string
 	// Modern is a Sigstore protobuf bundle in JSON form, parseable by
 	// bundle.UnmarshalJSON in sigstore-go. Set when the registry stored
 	// a v0.* bundle directly in the layer annotation or via the OCI 1.1
@@ -64,30 +70,54 @@ type LegacyBundle struct {
 	Payload []byte
 }
 
-// FetchBundle locates a Sigstore signature bundle for an image digest.
+// FetchBundle locates a Sigstore signature bundle for an image.
+//
+// imageDigest is the primary digest to look up (the tag-resolved digest);
+// fallbackDigests are tried in order when the primary yields nothing.
+// The ecosystem has two signing conventions: index-digest signatures
+// (GHCR + `cosign sign image:tag` on multi-arch) and per-platform-child
+// signatures (Chainguard) — passing both digests covers either layout,
+// whichever convention the publisher used.
 //
 // Sidecar tag first (cosign's `sha256-<hex>.sig`, the dominant format
 // today), referrers API as fallback. Returns ErrBundleNotFound when
-// neither yields anything.
-func (c *Client) FetchBundle(ctx context.Context, ref ResolvedRef, imageDigest string) (SignatureBundle, error) {
+// nothing yields a bundle. The returned bundle's BoundDigest names the
+// digest it was found for.
+func (c *Client) FetchBundle(ctx context.Context, ref ResolvedRef, imageDigest string, fallbackDigests ...string) (SignatureBundle, error) {
 	full := ref.Registry.URL + "/" + ref.Image
 	repo, err := name.NewRepository(full)
 	if err != nil {
 		return SignatureBundle{}, fmt.Errorf("parse repo %q: %w", full, err)
 	}
 
-	if b, err := c.fetchSidecarBundle(ctx, repo, imageDigest); err == nil {
-		return b, nil
-	} else if !errors.Is(err, ErrBundleNotFound) {
-		return SignatureBundle{}, err
-	}
+	tryDigests := append([]string{imageDigest}, fallbackDigests...)
+	var lastErr error
+	for _, digest := range tryDigests {
+		if digest == "" {
+			continue
+		}
+		if b, err := c.fetchSidecarBundle(ctx, repo, digest); err == nil {
+			b.BoundDigest = digest
+			return b, nil
+		} else if !errors.Is(err, ErrBundleNotFound) {
+			return SignatureBundle{}, err
+		} else {
+			lastErr = err
+		}
 
-	if b, err := c.fetchReferrersBundle(ctx, repo, imageDigest); err == nil {
-		return b, nil
-	} else if !errors.Is(err, ErrBundleNotFound) {
-		return SignatureBundle{}, err
+		if b, err := c.fetchReferrersBundle(ctx, repo, digest); err == nil {
+			b.BoundDigest = digest
+			return b, nil
+		} else if !errors.Is(err, ErrBundleNotFound) {
+			return SignatureBundle{}, err
+		} else {
+			lastErr = err
+		}
 	}
-	return SignatureBundle{}, ErrBundleNotFound
+	if lastErr == nil {
+		lastErr = ErrBundleNotFound
+	}
+	return SignatureBundle{}, lastErr
 }
 
 // fetchSidecarBundle pulls the cosign sidecar manifest at
