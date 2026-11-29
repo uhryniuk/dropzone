@@ -10,6 +10,11 @@ builds:
     main: ./cmd/dropzone
     env:
       - CGO_ENABLED=0
+    ldflags:
+      - -s -w
+      - -X github.com/uhryniuk/dropzone/internal/app.Version={{.Version}}
+      - -X github.com/uhryniuk/dropzone/internal/app.Commit={{.FullCommit}}
+      - -X github.com/uhryniuk/dropzone/internal/app.Date={{.Date}}
     goos:
       - linux
       - darwin
