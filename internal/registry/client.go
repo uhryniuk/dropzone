@@ -59,6 +59,9 @@ func (c *Client) Catalog(ctx context.Context, r *Registry) ([]string, error) {
 
 	names, err := gcrremote.Catalog(ctx, reg, c.opts...)
 	if err != nil {
+		if isCatalogAuth(err) {
+			return nil, ErrCatalogAuth
+		}
 		if isCatalogUnavailable(err) {
 			return nil, ErrCatalogUnavailable
 		}
@@ -260,7 +263,11 @@ func (c *Client) resolveImage(desc *gcrremote.Descriptor, opts []gcrremote.Optio
 			if m.Platform.OS == "unknown" || m.Platform.Architecture == "unknown" {
 				continue
 			}
-			available = append(available, m.Platform.OS+"/"+m.Platform.Architecture)
+			entry := m.Platform.OS + "/" + m.Platform.Architecture
+			if m.Platform.Variant != "" {
+				entry += "/" + m.Platform.Variant
+			}
+			available = append(available, entry)
 			if m.Platform.OS == hostOS && m.Platform.Architecture == hostArch {
 				d := m.Digest
 				match = &d
@@ -315,11 +322,26 @@ func namespacePrefix(url string) string {
 // to a single sentinel. 404 is the common modern answer (Docker Hub, GHCR),
 // 401/403 happen on registries that gate the endpoint behind a scope the
 // default token doesn't have, and 405 shows up on some proxy setups.
+// isCatalogUnavailable: 404/405 = the endpoint genuinely isn't there
+// (Docker Hub, GHCR). 401/403 = it exists but wants credentials — see
+// isCatalogAuth; self-hosted registries (Gitea, Harbor) commonly gate
+// the catalog behind auth while still serving it to logged-in users.
 func isCatalogUnavailable(err error) bool {
 	var te *transport.Error
 	if errors.As(err, &te) {
 		switch te.StatusCode {
-		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed:
+		case http.StatusNotFound, http.StatusMethodNotAllowed:
+			return true
+		}
+	}
+	return false
+}
+
+func isCatalogAuth(err error) bool {
+	var te *transport.Error
+	if errors.As(err, &te) {
+		switch te.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
 			return true
 		}
 	}

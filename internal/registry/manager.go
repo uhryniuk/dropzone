@@ -167,8 +167,13 @@ func (m *Manager) resolveSplit(image, tag, digest string) (*ResolvedRef, error) 
 // Catalog fetches repositories from the registry, caching the result.
 // Passing forceRefresh=true skips the cache read but still writes the
 // response back on success.
+//
+// regName may be a configured registry name OR a hostname-shaped
+// registry URL ("git.greatape.dev") — hostname URLs materialize an
+// ephemeral registry exactly like install/update do, so discovery
+// works against hosts you never registered.
 func (m *Manager) Catalog(ctx context.Context, regName string, forceRefresh bool) ([]string, error) {
-	reg, err := m.Get(regName)
+	reg, err := m.registryByName(regName)
 	if err != nil {
 		return nil, err
 	}
@@ -188,8 +193,9 @@ func (m *Manager) Catalog(ctx context.Context, regName string, forceRefresh bool
 }
 
 // Tags fetches tags for an image within a registry, caching the result.
+// regName accepts configured names or hostname URLs (see Catalog).
 func (m *Manager) Tags(ctx context.Context, regName, image string, forceRefresh bool) ([]string, error) {
-	reg, err := m.Get(regName)
+	reg, err := m.registryByName(regName)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +228,20 @@ func (m *Manager) Digest(ctx context.Context, regName, image, tag string) (strin
 // Client layer for now.
 func (m *Manager) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) (*ImageInfo, error) {
 	return m.client.Pull(ctx, ref, stagingDir)
+}
+
+// registryByName resolves a configured registry name, or materializes
+// an ephemeral registry for hostname-shaped inputs — the same rule
+// Manager.Resolve uses for install refs.
+func (m *Manager) registryByName(name string) (*Registry, error) {
+	reg, err := m.Get(name)
+	if err == nil {
+		return reg, nil
+	}
+	if strings.ContainsAny(name, ".:") {
+		return &Registry{Name: name, URL: name}, nil
+	}
+	return nil, err
 }
 
 func (m *Manager) persist() error {

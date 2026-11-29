@@ -130,7 +130,11 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	util.LogInfo("Resolving image descriptor...")
 	res, err := h.registries.Client().ResolveDescriptor(ctx, resolved)
 	if err != nil {
-		return nil, fmt.Errorf("resolve descriptor: %w", annotatePullError(err, resolved.Registry.URL))
+		err = annotatePullError(err, resolved.Registry.URL)
+		if errors.Is(err, registry.ErrNoMatchingPlatform) {
+			err = fmt.Errorf("%w\n  (the image ships no %s entry — dropzone installs only platform-matching images; no emulation)", err, util.HostPlatform())
+		}
+		return nil, fmt.Errorf("resolve descriptor: %w", err)
 	}
 	info := res.Info
 

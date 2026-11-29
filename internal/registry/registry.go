@@ -66,6 +66,13 @@ var (
 	// user to use `dz tags <image>` for a known image instead.
 	ErrCatalogUnavailable = errors.New("registry does not expose /v2/_catalog")
 
+	// ErrCatalogAuth means /v2/_catalog exists but rejected the request
+	// for lack of credentials (401/403). Distinct from Unavailable so
+	// the CLI can say "log in" instead of "not supported" — Gitea and
+	// other self-hosted registries gate the catalog behind auth while
+	// still exposing it to logged-in users.
+	ErrCatalogAuth = errors.New("registry catalog requires authentication")
+
 	// ErrRegistryNotFound means a reference named a registry that is not
 	// configured.
 	ErrRegistryNotFound = errors.New("registry not configured")

@@ -115,14 +115,26 @@ func TestClientCatalogOK(t *testing.T) {
 }
 
 func TestClientCatalogUnavailableMappings(t *testing.T) {
-	cases := []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed}
-	for _, code := range cases {
-		t.Run(http.StatusText(code), func(t *testing.T) {
+	// 404/405: endpoint genuinely absent (Docker Hub, GHCR).
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run("unavailable/"+http.StatusText(code), func(t *testing.T) {
 			f := &fakeRegistry{catalogStatus: code}
 			client, reg := startFake(t, f)
 			_, err := client.Catalog(context.Background(), reg)
 			if !errors.Is(err, ErrCatalogUnavailable) {
 				t.Errorf("status %d: want ErrCatalogUnavailable, got %v", code, err)
+			}
+		})
+	}
+	// 401/403: endpoint exists but is auth-gated (Gitea, Harbor) —
+	// distinct error so the CLI can say "log in" instead of "not supported".
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run("auth/"+http.StatusText(code), func(t *testing.T) {
+			f := &fakeRegistry{catalogStatus: code}
+			client, reg := startFake(t, f)
+			_, err := client.Catalog(context.Background(), reg)
+			if !errors.Is(err, ErrCatalogAuth) {
+				t.Errorf("status %d: want ErrCatalogAuth, got %v", code, err)
 			}
 		})
 	}
