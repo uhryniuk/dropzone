@@ -85,6 +85,7 @@ func (a *App) Initialize() error {
 	a.CosignVerifier = cosign.NewVerifier()
 
 	a.PackageHandler = packagehandler.New(a.LocalStore, a.HostIntegrator, a.RegistryManager, a.CosignVerifier)
+	a.PackageHandler.SetRetention(a.Config.Retention)
 
 	return nil
 }
