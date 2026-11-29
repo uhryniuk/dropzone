@@ -1,171 +1,223 @@
 # Dropzone
 
-Dropzone is a CLI that installs binaries from signed OCI container images directly onto your Linux or macOS host. It treats container registries as package registries: add a registry, browse it, install the entrypoint binary, and keep it up to date as the source registry rebuilds the same tag. Every install verifies a cosign signature against a per-registry identity policy, so you have a cryptographic record of who built the binary you're running.
+[![CI](https://github.com/uhryniuk/dropzone/actions/workflows/test.yml/badge.svg)](https://github.com/uhryniuk/dropzone/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/uhryniuk/dropzone)](https://github.com/uhryniuk/dropzone/releases)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macOS-informational)
 
-No container runtime is required at use time. The extracted binary runs natively against its bundled libraries.
-
-## Concept
-
-Dropzone is the consumer side of signed OCI images: it pulls the image, verifies the signature against a registry-scoped identity policy, and runs the entrypoint binary natively on your host.
-
-1. Pull a signed OCI image from any registry.
-2. Verify the image signature with cosign against a per-registry identity policy. Fail closed unless `--allow-unsigned` is passed and the registry has no policy.
-3. Unpack the rootfs into `~/.dropzone/packages/<name>/<digest>/rootfs/` and write a wrapper script at `~/.dropzone/bin/<name>`.
-4. `dz update` queries the registry for digest drift on the installed tag (rebuilds of the same tag) and for newer tags.
-
-What dropzone gives you is a verified provenance trail: the binary at `~/.dropzone/bin/python` came from this image, signed by this identity, attested to by this SBOM. What it does not do is judge image content. "Was this image built minimally?" or "Are there CVEs in here?" are questions for the publisher and the attached vulnerability-scan attestation, which dropzone surfaces but does not gate on.
-
-### The seeded starting point
-
-On first run, dropzone configures one registry: `docker.io/chainguard`. Chainguard publishes a public catalog of signed CLI tools and `docker.io/chainguard` allows anonymous pulls, which makes it a friendly low-friction starting point. The cosign policy attached to it pins the GitHub Actions identity Chainguard uses to sign their images.
-
-This is a recommended starting point, not a fixed default. You can change `default_registry` in `~/.dropzone/config/config.yaml` to anything else, add additional registries with `dz add registry`, or remove the chainguard entry entirely. Dropzone is registry-agnostic; the only requirement for fully-trusted installs is that whatever registry you point it at carries cosign signatures and you've configured an identity policy that matches who you trust to sign.
-
-## Features
-
-* `dz install <ref> [--allow-unsigned]` and `dz remove <name>` for the lifecycle. Refs can be short names (`python`), configured-registry-qualified (`chainguard/python:latest`), or fully-qualified URLs (`gitea.example.com/owner/repo:tag`); the URL form works without adding the registry first.
-* `dz add registry`, `dz list registries`, `dz remove registry`, `dz search`, `dz tags` for managing the sources you do want to add permanently.
-* `dz update [<name>] [--check] [--all] [--yes]` detects same-tag digest drift and newer tags, applies updates atomically.
-* `dz rollback <name>` flips the package back to its previous digest directory.
-* `dz doctor [--fix]` reports orphan wrappers, broken symlinks, packages without wrappers, and PATH issues.
-* `dz path setup` and `dz path unset` manage the shell rc edit. Install never touches shell rc files on its own.
-* `dz login` and `dz logout` for private registries. Docker credentials work too via the chained keychain.
-* `dz purge` wipes `~/.dropzone/` after confirmation.
-* `dz list --json` for scripting. `dz completion {bash|zsh|fish|powershell}` for shell completion.
-* `always_allow_unsigned: true` in `~/.dropzone/config/config.yaml` if you don't want to keep typing `--allow-unsigned` against registries that don't have a policy.
-
-## Installation
-
-### Prerequisites
-
-* Linux (x86_64 or aarch64) or macOS (x86_64 or arm64).
-* A POSIX shell at `/bin/sh` for the per-package wrapper scripts.
-* Go 1.23 or newer if building from source.
-
-There are no runtime dependencies. Dropzone ships as a single Go binary. Cosign and patchelf are not required on your host. Signature verification uses `sigstore-go` as an embedded library, the OCI registry client is `go-containerregistry`, and binary integration is a tar unpack plus a wrapper script. No binary rewriting.
-
-### Platform note
-
-Dropzone installs whatever platform entry the registry resolves for your host. If an image ships only `linux/*` platforms, it will not install on macOS. Chainguard's current public catalog is Linux-only.
-
-### Build from source
-
-```bash
-git clone https://github.com/uhryniuk/dropzone.git
-cd dropzone
-CGO_ENABLED=0 go build -o dz ./cmd/dropzone
-sudo mv dz /usr/local/bin/
-```
-
-`CGO_ENABLED=0` produces a fully static binary on Linux. On macOS the result links only against system-provided frameworks.
-
-On first run, dropzone creates `~/.dropzone/` and seeds the `chainguard` registry pointed at `docker.io/chainguard` with the right cosign identity policy. It also prints how to add `~/.dropzone/bin` to your `PATH`, which `dz path setup` will do for you (zsh and bash).
-
-## Usage
-
-### Install a package
-
-```bash
-dz install python                                       # short name, expanded against the default registry
-dz install chainguard/python:latest                     # registry name + image + tag
-dz install gitea.example.com/owner/repo --allow-unsigned   # hostname URL works without `dz add registry`
-dz install mycorp/internal-tool --allow-unsigned        # configured registry without a policy
-```
-
-### Manage registries
-
-```bash
-dz list registries
-
-dz add registry mycorp registry.mycorp.example/signed \
-  --template github \
-  --identity-regex 'https://github.com/mycorp/.*'
-
-dz remove registry mycorp
-```
-
-The `--template` flag pre-fills the OIDC issuer for `github`, `gitlab`, `google`, and `chainguard`. The chainguard template ships fully formed; the others need `--identity-regex`. `--default` also flips the default registry to the one being added.
-
-### Browse
-
-```bash
-dz search                          # list images in the default registry's catalog (when /v2/_catalog is exposed)
-dz search openssl --registry chainguard
-dz tags python                     # list tags for an image
-```
-
-Many registries (Docker Hub, GHCR) disable the catalog endpoint. In those cases `dz search` says so and `dz tags <image>` is the fallback.
-
-### List, update, remove, rollback
-
-```bash
-dz list                  # installed packages
-dz list --json           # machine-readable
-
-dz update                # status across all installed packages
-dz update python         # check + prompt for one
-dz update --all --yes    # apply all available updates without prompting
-
-dz remove python
-dz rollback python       # flip back to the previous digest after a bad update
-```
-
-### Authenticate to a private registry
-
-```bash
-dz login registry.mycorp.example -u alice
-echo "$TOKEN" | dz login ghcr.io -u alice --password-stdin
-
-dz logout registry.mycorp.example
-```
-
-Credentials are stored at `~/.dropzone/auth.json` (mode 0600) in the same format as Docker's `config.json`. The keychain falls through to Docker's config and credential helpers, so `docker login` continues to work.
-
-### PATH integration
-
-```bash
-dz path                  # status: bin dir, on-PATH, shell, rc file, rc block presence
-dz path setup            # append a marked block to ~/.zshrc or ~/.bash_profile / ~/.bashrc
-dz path unset            # remove the marked block
-```
-
-### Diagnostics
-
-```bash
-dz doctor                # report drift between expected and on-disk state
-dz doctor --fix          # apply safe automatic remediations
-```
-
-## How install works
-
-1. Resolve the reference to a registry, image, and tag, then to a concrete digest. Pick the manifest entry that matches your host OS and arch.
-2. Verify the image signature with `sigstore-go` against the registry's policy. Fail closed unless `--allow-unsigned` is passed and the registry has no policy.
-3. If verified, fetch any in-toto attestations attached to the image and parse SBOM, SLSA provenance, and vulnerability-scan summaries.
-4. Unpack the image's full rootfs into `~/.dropzone/packages/<name>/<digest>/rootfs/`. The container's libraries, dynamic loader, and bundled resources all come along.
-5. Generate a POSIX wrapper script at `~/.dropzone/bin/<name>` that invokes the entrypoint from the bundled rootfs with library-search environment variables pointing at the rootfs's `lib` directories. The original binary is not modified.
-6. Record the resolved digest in package metadata so `dz update` can detect upstream rebuilds of the same tag.
-
-## Where things live
-
-```
-~/.dropzone/
-├── bin/                          per-package wrapper scripts
-├── packages/
-│   └── <name>/
-│       ├── current               symlink to the active digest dir
-│       └── <digest>/
-│           ├── rootfs/           full unpacked image
-│           └── metadata.json
-├── cache/                        registry catalog/tag cache
-├── config/
-│   └── config.yaml
-└── auth.json                     private-registry credentials (0600)
-```
+A package manager for CLI tools that live in signed container images — like `brew install`, except the bits carry cryptographic proof of who built them, updates catch silent CVE-patch rebuilds of the same tag, and **nothing the publisher wrote ever executes on your machine**. Single static Go binary; no container runtime required at install time or after.
 
 ## Status
 
-v0.1 is feature-complete. See `docs/roadmap.md` for the per-phase build history and `BACKBURNER.md` for the deferred items (per-attestation cryptographic verification, attestation-based install policies, semver-aware tag ordering, layer deduplication, `dz publish`, Windows host support, and a few smaller polish items).
+**v0.2** — install/verify/unpack/update/rollback feature-complete on Linux (first-class) and macOS (parity). Next: a declarative core — `dz use jq@1.7` mise-style pinning, a committable `dz.yaml` manifest with `dz sync` — see [Roadmap](#roadmap).
+
+## Install
+
+**Release tarball** (goreleaser artifacts for linux/darwin × amd64/arm64):
+
+```sh
+curl -fsSL https://github.com/uhryniuk/dropzone/releases/latest/download/dropzone_LATEST_$(uname -s | tr A-Z a-z)_$(uname -m).tar.gz | tar xz
+sudo mv dz /usr/local/bin/
+```
+
+**From source** (Go 1.25+):
+
+```sh
+git clone https://github.com/uhryniuk/dropzone
+cd dropzone && go build -o dz ./cmd/dropzone
+sudo mv dz /usr/local/bin/
+```
+
+## Quick tour
+
+```sh
+# One-time PATH setup — appends a marked block to your shell rc.
+# Install never touches your rc files on its own.
+dz path setup
+
+# Install a tool. Short names resolve against the seeded chainguard
+# registry, whose public catalog verifies with zero configuration.
+dz install jq
+# Installed jq latest (sha256:6ff492798671…)
+#   Registry: docker.io/chainguard
+#   Platform: linux/arm64
+#   Binary:   /home/you/.dropzone/bin/jq
+#   Signed by: https://github.com/chainguard-images/images/.github/workflows/…@refs/…
+#   Issuer:    https://token.actions.githubusercontent.com
+#   Attestations:
+#     SBOM:        SPDX (142 components)
+#     Provenance:  https://github.com/chainguard-images/…
+#     Vuln scan:   0C / 0H / 2M / 7L (scanned 2026-11-28)
+
+# Use it like any other tool. The binary is the publisher's own —
+# unpacked with its bundled loader and libraries, not rewritten.
+echo '{"hello": "world"}' | jq -r .hello
+# world
+
+# See everything you have and exactly where the bits came from.
+dz list
+# NAME   TAG      DIGEST         SOURCE                   SIGNED  INSTALLED
+# jq     latest   sha256:6ff492… docker.io/chainguard/jq  yes     2026-11-29 05:12
+
+# Check upstream: same-tag digest drift (CVE-patch rebuilds of e.g.
+# `latest` or `3.7` — the thing traditional package managers miss)
+# plus newer tags. Nothing changes until you confirm.
+dz update
+# NAME   INSTALLED              AVAILABLE              REASON
+# jq     latest (sha256:6ff492…) up to date             -
+
+# A rebuild breaks your tooling? The previous digest is always retained.
+dz rollback jq
+# Rolled jq back to latest (sha256:6ff492798671…)
+
+# Pin an exact digest when you want reproducibility over freshness.
+dz install ghcr.com/your-org/your-tool@sha256:ab12cd34…
+# Installed your-tool  (sha256:ab12cd34…)
+
+# Health check: orphan wrappers, broken links, packages without
+# wrappers, PATH problems.
+dz doctor
+# Everything looks fine.
+
+# Done with a tool? Wrapper and unpacked rootfs both go.
+dz remove jq
+```
+
+Targets accept short names (`jq`), configured-registry names (`chainguard/python`), hostname URLs without prior setup (`gitea.example.com/owner/repo`), and digest pins (`img@sha256:…`).
+
+## How it works
+
+```
+ dz install chainguard/jq
+ ┌──────────────────┐
+ │ resolve ref      │ jq → registry/image/tag → tag-resolved digest
+ └────────┬─────────┘
+          ▼
+ ┌──────────────────┐   per-registry cosign policy
+ │ VERIFY SIGNATURE │   (issuer + identity regex) — FAIL CLOSED
+ └────────┬─────────┘   no valid signature ⇒ no install
+          ▼
+ ┌──────────────────┐
+ │ unpack rootfs    │ ~/.dropzone/packages/jq/<digest>/rootfs/
+ └────────┬─────────┘   image's own loader + libraries come along
+          ▼
+ ┌──────────────────┐
+ │ write wrapper    │ ~/.dropzone/bin/jq (POSIX sh)
+ └──────────────────┘   invokes entrypoint from the rootfs,
+                        library paths pointed at the bundle
+```
+
+- **Verification happens before any content touches disk.** Manifests are read; layers are fetched only after the signature checks out.
+- **The publisher's binary is byte-exact.** No patchelf, no ELF rewriting — the wrapper invokes the image's own dynamic loader (`--library-path` into the rootfs) on Linux; macOS uses system dyld with `DYLD_FALLBACK_LIBRARY_PATH`.
+- **Each install is a complete closure.** The whole rootfs unpacks into a digest-named directory; `current` is a symlink, so updates are an atomic flip and rollback is free.
+- **Dropzone never executes publisher code.** No install scripts, no hooks, no postinst. Install is: verify signature → unpack bytes → write a wrapper. That's the whole program.
+
+## The security model, plainly
+
+- **Fail closed.** A registry with a policy *must* verify. `--allow-unsigned` only permits registries with no policy configured — never a failed verification — and the choice is recorded in the package metadata.
+- **You configure the trust.** Each registry carries a cosign keyless policy (OIDC issuer + identity regex). The seed pins Chainguard's build identity; your registries pin yours (templates for GitHub/GitLab/Google Actions identities included).
+- **A signature proves who built it, not what it does.** Provenance, not behavior analysis. Attached SBOM / SLSA provenance / vulnerability-scan attestations are surfaced at install time to help you judge.
+- **Updates are reviewed, never silent.** `dz update` shows old digest → new digest per package and asks.
+
+## Registries
+
+`docker.io/chainguard` is seeded on first run — a public catalog of signed CLI tools that verifies with zero setup. It's a starting point, not a fence:
+
+```sh
+# GHCR — public images pull anonymously; private needs a PAT (read:packages)
+dz install ghcr.io/your-org/your-tool@v1.2.0
+echo "$GITHUB_TOKEN" | dz login ghcr.io -u your-handle --password-stdin
+
+# Any spec-compliant registry (Gitea, Harbor, registry:2), with a policy:
+dz add registry mycorp registry.mycorp.example/signed \
+    --template github \
+    --identity-regex 'https://github.com/mycorp/.*'
+
+# Or explicitly opt out per install:
+dz install registry.mycorp.example/signed/tool --allow-unsigned
+```
+
+Auth chains dropzone's own store (`~/.dropzone/auth.json`, mode 0600) into Docker's config and credential helpers, so `docker login` keeps working.
+
+## Use it as a Docker base image
+
+Dropzone doubles as a base image for installing verified tools at build time:
+
+```dockerfile
+FROM ghcr.io/uhryniuk/dropzone:latest
+RUN dz install jq
+RUN dz install ripgrep
+ENTRYPOINT ["jq"]
+```
+
+Everything `dz install` puts at `/root/.dropzone/bin` is on `PATH`; the shimmed tools keep running against their bundled rootfs even though dropzone itself plays no further part.
+
+## CLI
+
+| Command | Behavior |
+| --- | --- |
+| `dz install <ref>` | Resolve → verify → unpack → shim. Flags: `--as <name>` (local name; collisions from different sources are refused, not clobbered), `--allow-unsigned`, `--force`. |
+| `dz list [--json]` | Installed packages: tag, digest, source, signed state. |
+| `dz update [name]` | Same-tag rebuild detection + newer tags (semver-aware); prompts before applying. `--check` report-only, `--all --yes` batch. |
+| `dz rollback <name>` | Flip to the previous digest (retained by policy). |
+| `dz remove <name>` | Unshim + delete the package tree. |
+| `dz tags <image> [--all]` | Installable tags; cosign sidecar tags hidden by default. |
+| `dz search [term]` | Registry catalog — only where registries expose `/v2/_catalog` (Gitea, Harbor; not Docker Hub/GHCR, which say so and point you at `dz tags`). |
+| `dz add/remove registry`, `dz list registries` | Manage sources and their cosign policies. |
+| `dz login/logout <registry>` | Private-registry credentials. |
+| `dz path [setup\|unset]` | PATH integration (the only way dropzone touches shell rc files). |
+| `dz doctor [--fix]` | Reconcile drift between expected and on-disk state. |
+| `dz purge [--yes]` | Remove everything dropzone owns. Refuses `/`. |
+| `dz version` | Build identity (version, commit, date). |
+
+## Platforms
+
+| | amd64 | arm64 |
+| --- | --- | --- |
+| **Linux** | ✅ first-class | ✅ first-class |
+| **macOS** | ✅ | ✅ |
+
+Behavior is identical on both platforms; only wrapper internals differ. One ecosystem reality: the image must ship a manifest entry for your platform, and most public catalogs are Linux-only — on macOS you either install `darwin/*`-capable images or get a clear platform error, which is the honest answer.
+
+## Roadmap
+
+- **Declarative core (v0.3)** — `dz use jq@1.7` / `dz use ghcr:org/img@v2` (mise-style pinning of source *and* version), a hand-editable `dz.yaml` desired-state manifest with a generated `dz.lock.yaml` (resolved digests, per-host), and `dz sync` to reconcile anywhere — including `RUN dz sync` in Dockerfiles. The schema and reconciler are designed; see the [tracking issue](https://github.com/uhryniuk/dropzone/issues/26).
+- **Project-local manifests (v0.4)** — repo-scoped toolsets, machine-checked linux/darwin parity.
+- **Later**: multi-binary images via labels, attestation-based install policies, layer dedup across packages.
+
+## Limitations, stated honestly
+
+- One binary per image (the entrypoint).
+- The unpacked binary runs against your **host's** `/etc`, `/proc`, `/tmp` — no isolation by design. Absolute paths baked into binaries (CA bundles, tzdata) resolve against the host.
+- Full-image unpack costs disk. Each package carries its own closure; retention keeps `current` + one previous digest.
+- `dz search` needs `/v2/_catalog`, which the big public registries disable.
+
+## Where state lives
+
+```
+~/.dropzone/
+├── bin/                 per-package wrapper scripts
+├── packages/<name>/
+│   ├── current          symlink → active digest dir
+│   └── <digest>/rootfs/ + metadata.json (signer, digests, attestations)
+├── cache/               catalog/tag cache (1h TTL)
+├── config/config.yaml   registries + policies
+└── auth.json            private-registry credentials (0600)
+```
+
+## Development
+
+```sh
+go build ./... && go test -race -count=1 ./...
+golangci-lint run ./...
+```
+
+CI (Linux + macOS): gofmt, `go vet`, `golangci-lint`, race-enabled tests. Releases are gated on all of it, plus a post-submit smoke job that installs, verifies, and drift-checks a real Chainguard image on every push to `main`. PRs: atomic, one concern, linked to an issue.
+
+## Documentation
+
+[DESIGN.md](DESIGN.md) (architecture) · [docs/](docs/) (feature docs) · [BACKBURNER.md](BACKBURNER.md) (deferred work, with rationale)
 
 ## License
 
-[GNU General Public License v3.0](LICENSE)
+[GPL-3.0](LICENSE)
