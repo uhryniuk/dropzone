@@ -102,19 +102,18 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	}
 	util.LogInfo("Resolving %s -> %s/%s:%s", ref, resolved.Registry.Name, resolved.Image, resolved.Tag)
 
-	staging, err := os.MkdirTemp("", "dz-install-*")
+	// Resolve the descriptor FIRST (manifest + config reads only, no
+	// layer fetches, no filesystem writes) so the signature gate runs
+	// before any registry-controlled content touches disk. DESIGN.md §6
+	// order: verify (step 4) precedes pull/extract (step 5).
+	util.LogInfo("Resolving image descriptor...")
+	res, err := h.registries.Client().ResolveDescriptor(ctx, resolved)
 	if err != nil {
-		return nil, fmt.Errorf("create staging dir: %w", err)
+		return nil, fmt.Errorf("resolve descriptor: %w", annotatePullError(err, resolved.Registry.URL))
 	}
-	defer os.RemoveAll(staging)
+	info := res.Info
 
-	util.LogInfo("Pulling image...")
-	info, err := h.registries.Pull(ctx, resolved, staging)
-	if err != nil {
-		return nil, fmt.Errorf("pull: %w", annotatePullError(err, resolved.Registry.URL))
-	}
-
-	// Verification: hard gate before any persistent state changes.
+	// Verification: hard gate before any content lands on disk.
 	// Binds the tag-resolved digest (info.Digest); bundle lookup falls
 	// back to the platform-child digest (info.ChildDigest) for
 	// publishers that sign per-platform (Chainguard convention).
@@ -122,6 +121,15 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	if err != nil {
 		return nil, err
 	}
+
+	// Staging exists only after verification passed: a failed or hostile
+	// image never gets an extraction directory at all.
+	// image never gets an extraction directory at all.
+	staging, err := os.MkdirTemp("", "dz-install-*")
+	if err != nil {
+		return nil, fmt.Errorf("create staging dir: %w", err)
+	}
+	defer os.RemoveAll(staging)
 
 	// Attestation fetch: best-effort, only meaningful for verified
 	// signatures (otherwise the attestations have no trust root). Failure
@@ -134,6 +142,10 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		}
 	}
 
+	util.LogInfo("Pulling image layers...")
+	if err := h.registries.Client().ExtractImage(res, staging); err != nil {
+		return nil, fmt.Errorf("pull: %w", annotatePullError(err, resolved.Registry.URL))
+	}
 	util.LogInfo("Unpacking to package directory...")
 	// Package name is the basename of the image path, not the full path.
 	// Otherwise an install of "dilly/crane" would try to write
@@ -232,11 +244,8 @@ func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.Resolved
 
 	// Registry has a policy: fetch the bundle and verify. Failure to find
 	// a bundle is a hard error -- a policy says "this registry's images
-	// must be signed".
-	if h.verifier == nil {
-		return verifyOutcome{}, errors.New("cosign verifier not configured")
-	}
-
+	// must be signed". Fetch happens before the verifier's TUF init so a
+	// missing bundle doesn't pay the trusted-root cost.
 	util.LogInfo("Fetching signature bundle...")
 	bundleJSON, err := h.registries.Client().FetchBundle(ctx, *ref, indexDigest, childDigest)
 	if err != nil {
@@ -247,6 +256,11 @@ func (h *PackageHandler) verifyImage(ctx context.Context, ref *registry.Resolved
 		}
 		return verifyOutcome{}, fmt.Errorf("fetch bundle: %w", err)
 	}
+
+	if h.verifier == nil {
+		return verifyOutcome{}, errors.New("cosign verifier not configured")
+	}
+
 	boundDigest := bundleJSON.BoundDigest
 	if boundDigest == "" {
 		boundDigest = indexDigest
