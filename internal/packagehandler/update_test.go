@@ -53,7 +53,9 @@ func TestNewerTagsThanFiltersInstalledTagVariants(t *testing.T) {
 			// "1.0" identical, "1.0-dev" is the installed variant
 			// (skipped), "1.0.1-dev" is a variant of a different tag
 			// (kept). 2.0 > 1.0 lexicographically.
-			want: []string{"1.0.1", "1.0.1-dev", "2.0"},
+			// 1.0.1-dev excluded: prereleases are never offered by update
+			// (documented policy since the semver ordering change, issue #7).
+			want: []string{"1.0.1", "2.0"},
 		},
 	}
 	for _, tc := range cases {
