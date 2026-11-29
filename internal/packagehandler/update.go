@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/uhryniuk/dropzone/internal/localstore"
 	"github.com/uhryniuk/dropzone/internal/registry"
 )
@@ -161,12 +163,16 @@ func IsCosignSidecarTag(tag string) bool {
 	return cosignSidecarTagPattern.MatchString(tag)
 }
 
-// newerTagsThan picks tags lexicographically greater than current. We
-// deliberately don't try to be clever about semver: most registries
-// (Chainguard included) ship a mix of date-stamped and semver tags, and
-// a careful comparison would need per-package knowledge. The rough
-// "greater than current string" heuristic surfaces obviously newer
-// versions without false negatives.
+// newerTagsThan picks tags newer than current. Semver-parseable tags
+// (with or without a "v" prefix) are compared semantically via
+// golang.org/x/mod/semver — fixing the lexicographic bug where "10.0.0"
+// sorted below "9.0.0". Everything else (date stamps, plain strings)
+// falls back to lexicographic comparison within its own group. The
+// result is ordered: semver-newer ascending, then plain-newer ascending;
+// callers wanting the single greatest tag should use greatestTag.
+//
+// Semver prereleases are always excluded (documented choice: prerelease
+// channels are opt-in via explicit install, not offered by update).
 //
 // Tags that don't describe a version are filtered:
 //
@@ -183,12 +189,11 @@ func newerTagsThan(current string, tags []string) []string {
 		"master": true, "dev": true,
 	}
 	variantPrefix := current + "-"
-	var out []string
+
+	currentSemver, currentIsSemver := asSemver(current)
+	var semverNewer, plainNewer []string
 	for _, t := range tags {
-		if floating[t] {
-			continue
-		}
-		if t == current {
+		if floating[t] || t == current {
 			continue
 		}
 		if cosignSidecarTagPattern.MatchString(t) {
@@ -197,12 +202,82 @@ func newerTagsThan(current string, tags []string) []string {
 		if strings.HasPrefix(t, variantPrefix) {
 			continue
 		}
-		if t > current {
-			out = append(out, t)
+		if v, ok := asSemver(t); ok {
+			if semver.Prerelease(v) != "" {
+				continue
+			}
+			if currentIsSemver {
+				if semver.Compare(v, currentSemver) <= 0 {
+					continue
+				}
+			} else if t <= current {
+				// Non-semver current (rare: date tags, odd strings): no
+				// semantic ordering exists — fall back to lexicographic.
+				continue
+			}
+			semverNewer = append(semverNewer, t)
+		} else if t > current {
+			plainNewer = append(plainNewer, t)
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Slice(semverNewer, func(i, j int) bool {
+		vi, _ := asSemver(semverNewer[i])
+		vj, _ := asSemver(semverNewer[j])
+		return semver.Compare(vi, vj) < 0
+	})
+	sort.Strings(plainNewer)
+	return append(semverNewer, plainNewer...)
+}
+
+// asSemver normalizes a tag to semver form ("1.2.3" → "v1.2.3") and
+// reports whether it parses.
+func asSemver(t string) (string, bool) {
+	v := t
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if !semver.IsValid(v) {
+		return "", false
+	}
+	return v, true
+}
+
+// GreatestTag is the exported form of greatestTag for the update CLI.
+func GreatestTag(tags []string) string {
+	return greatestTag(tags)
+}
+
+// greatestTag picks the single greatest tag from a newerTagsThan result:
+// the highest semver when any semver tag is present, else the
+// lexicographically greatest plain tag. Used by the update flow to pick
+// an upgrade target.
+func greatestTag(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	var bestSemver string
+	bestPlain := tags[0]
+	for _, t := range tags {
+		v, ok := asSemver(t)
+		if !ok {
+			if t > bestPlain {
+				bestPlain = t
+			}
+			continue
+		}
+		if bestSemver == "" {
+			bestSemver = t
+			continue
+		}
+		bv, _ := asSemver(bestSemver)
+		if semver.Compare(v, bv) > 0 {
+			bestSemver = t
+		}
+	}
+	if bestSemver != "" {
+		return bestSemver
+	}
+	return bestPlain
 }
 
 // ApplyUpdate re-runs the install flow at the requested target ref for

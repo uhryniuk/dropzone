@@ -498,10 +498,10 @@ table. With a name, scans just that package and prompts to apply.
 					// Same tag, new digest: re-install the same tag and
 					// the registry will resolve to the new digest.
 				} else if len(u.NewerTags) > 0 {
-					// Newer tag: pick the lexicographically-greatest
-					// available. Users wanting a specific tag can use
-					// `dz install <name>:<tag>` directly.
-					targetTag = u.NewerTags[len(u.NewerTags)-1]
+					// Newer tag: pick the greatest available (semver-aware
+					// when tags parse). Users wanting a specific tag can
+					// use `dz install <name>:<tag>` directly.
+					targetTag = packagehandler.GreatestTag(u.NewerTags)
 				}
 				fmt.Fprintf(out, "\nUpdating %s -> %s...\n", u.Name, targetTag)
 				if _, err := a.PackageHandler.ApplyUpdate(ctx, u.Name, targetTag, opts); err != nil {
