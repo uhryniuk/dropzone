@@ -1,6 +1,6 @@
 # Design: Registry Management & Discovery (v0.3)
 
-Status: PROPOSED — awaiting operator review. Supersedes the registry-management
+Status: ACCEPTED — operator reviewed; decisions recorded in §7 (2026-11-29). Supersedes the registry-management
 sections of docs/features/registry_management.md (that doc remains accurate for
 what shipped in v0.1/v0.2). Research method: containers-registries.conf spec and
 conda configuration docs fetched and quoted directly (2026-11); helm/apt/pip
@@ -159,16 +159,22 @@ dz-smoke (ghcr.io/uhryniuk)           [default]
 - **Phase D — considered later:** curated catalog repo (aqua-style), vendor
   discovery adapters.
 
-## 7. Open questions for the operator
+## 7. Decisions (operator, 2026-11-29)
 
-1. **Derived names:** host-as-name (`git.greatape.dev`) — good default? Or
-   always prompt for a short alias (helm-style)?
-2. **Disabled visibility:** show DISABLED entries in `registry list` (chosen
-   above) or hide entirely?
-3. **Search sweeps with auth-missing sources:** skip-with-note (chosen above)
-   or interactive login prompt?
-4. **`dz registry set-default`** as a verb, vs `--default` flag only at add
-   time? (set-default is a small nicety; flag-only is today's behavior.)
+1. **Derived names → resolved.** When `--name` is absent: *prompt for a
+   short alias* (interactive sessions); when non-interactive or the answer
+   is empty, the **full URL becomes the name verbatim** (`dz registry add
+   git.greatape.dev` → name `git.greatape.dev`; a namespaced URL
+   `docker.io/chainguard` → name `docker.io/chainguard`). Scripts never
+   block on a prompt.
+2. **Disabled visibility → shown.** Disabled entries render with a DISABLED
+   marker in `registry list`; they stay configured and explicitly
+   installable.
+3. **Auth-missing sources in sweeps → skip with a note.** One line per
+   skipped source with the `dz login <host>` hint; other sources' results
+   unaffected.
+4. **Default pointer → `--default` flag only.** No `set-default` verb;
+   `dz registry add --default` and config edits remain the paths.
 
 ## 8. Traceability
 
