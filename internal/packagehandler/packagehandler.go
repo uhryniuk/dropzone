@@ -149,6 +149,15 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 					"Install under a different name: dz install %s --as %s-%s",
 				pkgName, existing.Registry, existingImage, ref, pkgName, resolved.Registry.Name)
 		}
+		// Idempotency: same source, same resolved digest → nothing to do.
+		// (Reconciliation contract: apply on satisfied state = no-op.)
+		installedDigest := existing.IndexDigest
+		if installedDigest == "" {
+			installedDigest = existing.Digest // legacy v0.1 metadata
+		}
+		if installedDigest == info.Digest && !opts.Force {
+			return nil, fmt.Errorf("%w (use --force to reinstall)", ErrAlreadyInstalled)
+		}
 	}
 
 	// Verification: hard gate before any content lands on disk.
@@ -160,9 +169,6 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		return nil, err
 	}
 
-	// Staging exists only after verification passed: a failed or hostile
-	// image never gets an extraction directory at all.
-	// image never gets an extraction directory at all.
 	staging, err := os.MkdirTemp("", "dz-install-*")
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
