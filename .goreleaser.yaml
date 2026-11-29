@@ -22,6 +22,10 @@ builds:
       - amd64
       - arm64
 
+release:
+  # v*rc* / v*beta* tags publish as GitHub prereleases.
+  prerelease: auto
+
 archives:
   - id: dropzone
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
