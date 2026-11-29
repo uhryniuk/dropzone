@@ -118,15 +118,26 @@ func (m *Manager) Resolve(ref string) (*ResolvedRef, error) {
 		return nil, ErrEmptyRef
 	}
 
-	image, tag := splitTag(ref)
+	image, version := splitTag(ref)
 
+	// Digest-pinned form ("img@sha256:..."): the version part is the
+	// digest, not a tag.
+	if IsDigestRef(version) {
+		return m.resolveSplit(image, "", version)
+	}
+	return m.resolveSplit(image, version, "")
+}
+
+// resolveSplit finishes a resolved reference once the image path and
+// version (tag or digest) are known.
+func (m *Manager) resolveSplit(image, tag, digest string) (*ResolvedRef, error) {
 	// Short form: no "/" → use default registry.
 	if !strings.Contains(image, "/") {
 		def, err := m.Default()
 		if err != nil {
 			return nil, err
 		}
-		return &ResolvedRef{Registry: def, Image: image, Tag: tag}, nil
+		return &ResolvedRef{Registry: def, Image: image, Tag: tag, Digest: digest}, nil
 	}
 
 	firstSlash := strings.Index(image, "/")
@@ -141,6 +152,7 @@ func (m *Manager) Resolve(ref string) (*ResolvedRef, error) {
 			Registry: &Registry{Name: head, URL: head},
 			Image:    rest,
 			Tag:      tag,
+			Digest:   digest,
 		}, nil
 	}
 
@@ -149,7 +161,7 @@ func (m *Manager) Resolve(ref string) (*ResolvedRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ResolvedRef{Registry: reg, Image: rest, Tag: tag}, nil
+	return &ResolvedRef{Registry: reg, Image: rest, Tag: tag, Digest: digest}, nil
 }
 
 // Catalog fetches repositories from the registry, caching the result.

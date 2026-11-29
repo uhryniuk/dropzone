@@ -529,7 +529,12 @@ func renderUpdateTable(out io.Writer, infos []packagehandler.UpdateInfo) {
 	fmt.Fprintln(w, "NAME\tINSTALLED\tAVAILABLE\tREASON")
 	for _, u := range infos {
 		installed := u.InstalledTag + " (" + shortDigest(u.InstalledDigest) + ")"
+		if u.Pinned {
+			installed = "@" + shortDigest(u.InstalledDigest)
+		}
 		switch {
+		case u.Pinned:
+			fmt.Fprintf(w, "%s\t%s\tpinned\tdigest pin (re-install to move)\n", u.Name, installed)
 		case u.UnreachableError != nil:
 			fmt.Fprintf(w, "%s\t%s\t<unreachable>\t%v\n", u.Name, installed, u.UnreachableError)
 		case u.SameTagRebuild():

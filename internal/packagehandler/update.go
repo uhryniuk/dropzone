@@ -24,6 +24,10 @@ type UpdateInfo struct {
 	Name         string
 	Registry     string
 	InstalledTag string
+	// Pinned is true when the package was installed by digest reference
+	// (PinnedDigest in metadata): drift checks are skipped (the pin is
+	// explicit) and no tag baseline exists for newer-tag suggestions.
+	Pinned bool
 	// InstalledDigest is the tag-resolved digest recorded at install
 	// time (IndexDigest in metadata; legacy metadata falls back to
 	// Digest).
@@ -71,11 +75,32 @@ func (h *PackageHandler) CheckUpdate(ctx context.Context, name string) (UpdateIn
 }
 
 func (h *PackageHandler) checkOne(ctx context.Context, p localstore.PackageMetadata) UpdateInfo {
+	// Digest-pinned packages are frozen by explicit decision: no drift
+	// check (the pin IS the identity) and no newer-tag suggestions (no
+	// tag baseline). Re-pinning is a deliberate re-install.
+	if p.PinnedDigest != "" {
+		return UpdateInfo{
+			Name:            p.Name,
+			Registry:        p.Registry,
+			InstalledTag:    p.Tag,
+			Pinned:          true,
+			InstalledDigest: p.PinnedDigest,
+			CurrentDigest:   p.PinnedDigest,
+		}
+	}
+
+	// The installed identity for comparison is the tag-resolved digest.
+	// Post-v0.2 metadata records it explicitly (IndexDigest); v0.1
+	// metadata stored only Digest — fall back for legacy installs.
+	installedDigest := p.IndexDigest
+	if installedDigest == "" {
+		installedDigest = p.Digest
+	}
 	u := UpdateInfo{
 		Name:            p.Name,
 		Registry:        p.Registry,
 		InstalledTag:    p.Tag,
-		InstalledDigest: p.Digest,
+		InstalledDigest: installedDigest,
 	}
 	reg, err := h.registries.Get(p.Registry)
 	if err != nil {

@@ -208,6 +208,7 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		Name:              pkgName,
 		Image:             resolved.Image,
 		Tag:               resolved.Tag,
+		PinnedDigest:      resolved.Digest,
 		Digest:            info.Digest,
 		IndexDigest:       info.Digest,
 		ChildDigest:       info.ChildDigest,

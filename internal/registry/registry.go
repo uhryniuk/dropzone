@@ -9,7 +9,10 @@
 // management surface. Pull is stubbed here and lands in Phase 2.
 package registry
 
-import "errors"
+import (
+	"errors"
+	"regexp"
+)
 
 // Registry is the runtime representation of a configured registry.
 type Registry struct {
@@ -29,13 +32,30 @@ type CosignPolicy struct {
 type ResolvedRef struct {
 	Registry *Registry
 	Image    string
-	Tag      string
+	// Tag is the requested tag; empty for digest-pinned references.
+	Tag string
+	// Digest is set when the reference pinned a digest
+	// ("img@sha256:...") instead of a tag. Mutually exclusive with Tag.
+	Digest string
 }
 
 // FullReference returns the reference string suitable for passing to
-// go-containerregistry (e.g., "docker.io/chainguard/jq:latest").
+// go-containerregistry (e.g., "docker.io/chainguard/jq:latest", or the
+// digest form "docker.io/chainguard/jq@sha256:...").
 func (r ResolvedRef) FullReference() string {
+	if r.Digest != "" {
+		return r.Registry.URL + "/" + r.Image + "@" + r.Digest
+	}
 	return r.Registry.URL + "/" + r.Image + ":" + r.Tag
+}
+
+// digestRefPattern matches a digest-pinned reference suffix
+// ("sha256:<64 hex>").
+var digestRefPattern = regexp.MustCompile(`^sha256:[0-9a-fA-F]{64}$`)
+
+// IsDigestRef reports whether s is a digest reference ("sha256:...").
+func IsDigestRef(s string) bool {
+	return digestRefPattern.MatchString(s)
 }
 
 // Errors returned from the registry package.

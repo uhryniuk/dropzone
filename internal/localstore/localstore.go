@@ -48,7 +48,12 @@ type PackageMetadata struct {
 	// `python`, Image and Name are the same. update flows query the
 	// registry against this path; wrappers use Name.
 	Image string `json:"image,omitempty"`
-	Tag   string `json:"tag"`
+	// Tag is the requested tag; empty when the install pinned a digest.
+	Tag string `json:"tag"`
+	// PinnedDigest is set when the install was made by digest reference
+	// ("img@sha256:...") — a hard pin. Pinned packages skip drift checks
+	// (the pin is explicit); re-pinning is a deliberate re-install.
+	PinnedDigest string `json:"pinned_digest,omitempty"`
 	// Digest is the resolved digest at install time: the tag-resolved
 	// digest (index digest for manifest lists) — the identity that was
 	// signature-verified and that update checks compare against.

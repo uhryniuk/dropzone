@@ -33,9 +33,11 @@ func TestInstallNameCollisionRefused(t *testing.T) {
 		t.Fatalf("install a/jq: %v", err)
 	}
 
-	// Same source+image reinstall is allowed (it's an update).
-	if _, err := a.PackageHandler.InstallPackage(ctx, hostAddr+"/a/jq", opts); err != nil {
-		t.Fatalf("reinstall a/jq should be allowed: %v", err)
+	// Same source+image reinstall: allowed, but a same-digest no-op
+	// per #5 idempotency (ErrAlreadyInstalled, exit-0 semantics).
+	_, reinstallErr := a.PackageHandler.InstallPackage(ctx, hostAddr+"/a/jq", opts)
+	if reinstallErr != nil && !strings.Contains(reinstallErr.Error(), "already installed") {
+		t.Fatalf("reinstall a/jq should be allowed (no-op or success): %v", reinstallErr)
 	}
 
 	// Different source, same basename: refused with a suggestion.
