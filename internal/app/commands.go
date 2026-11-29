@@ -215,6 +215,8 @@ func (a *App) newVersionCommand() *cobra.Command {
 
 func (a *App) newInstallCommand() *cobra.Command {
 	var allowUnsigned bool
+	var asName string
+	var force bool
 	cmd := &cobra.Command{
 		Use:   "install <ref>",
 		Short: "Install a package from an OCI registry",
@@ -226,6 +228,8 @@ func (a *App) newInstallCommand() *cobra.Command {
 			// config option once and stop typing the flag.
 			result, err := a.PackageHandler.InstallPackage(cmd.Context(), args[0], packagehandler.InstallOptions{
 				AllowUnsigned: allowUnsigned || a.Config.AlwaysAllowUnsigned,
+				As:            asName,
+				Force:         force,
 			})
 			if err != nil {
 				return err
@@ -271,6 +275,8 @@ func (a *App) newInstallCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&allowUnsigned, "allow-unsigned", false, "Install from a registry that has no cosign policy configured (or whose images have no signature). A registry with a policy that fails verification cannot be bypassed.")
+	cmd.Flags().StringVar(&asName, "as", "", "Local package name (wrapper name under ~/.dropzone/bin); defaults to the image basename")
+	cmd.Flags().BoolVar(&force, "force", false, "Re-install even if the resolved digest matches the installed one")
 	return cmd
 }
 

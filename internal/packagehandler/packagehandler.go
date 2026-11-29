@@ -59,6 +59,13 @@ type InstallOptions struct {
 	// policy that fails verification cannot be bypassed (that flag is for
 	// missing policies, not failed ones).
 	AllowUnsigned bool
+	// As overrides the local package name (the wrapper name under
+	// ~/.dropzone/bin). Defaults to the image path's basename. Used to
+	// install two same-named tools from different sources side by side.
+	As string
+	// Force re-installs even when the resolved digest matches the
+	// currently installed one.
+	Force bool
 }
 
 // InstallResult summarizes a completed install. Returned to the CLI so
@@ -113,6 +120,37 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	}
 	info := res.Info
 
+	// Package name: explicit --as wins; otherwise the basename of the
+	// image path, not the full path. Otherwise an install of
+	// "dilly/crane" would try to write ~/.dropzone/bin/dilly/crane which
+	// has a directory in it.
+	pkgName := opts.As
+	if pkgName == "" {
+		pkgName = resolved.Image
+		if i := strings.LastIndex(pkgName, "/"); i >= 0 {
+			pkgName = pkgName[i+1:]
+		}
+	}
+	if err := validatePackageName(pkgName); err != nil {
+		return nil, fmt.Errorf("--as %q: %w", opts.As, err)
+	}
+	// Name collision: same local name from a DIFFERENT source silently
+	// clobbers the wrapper and orphans the old install. Refuse and
+	// suggest --as (same source+image is a reinstall/update — allowed).
+	// Checked before pulling so a refused install costs nothing.
+	if existing, err := h.store.GetMetadata(pkgName); err == nil {
+		existingImage := existing.Image
+		if existingImage == "" {
+			existingImage = existing.Name
+		}
+		if existing.Registry != resolved.Registry.Name || existingImage != resolved.Image {
+			return nil, fmt.Errorf(
+				"package name %q already exists (%s/%s). "+
+					"Install under a different name: dz install %s --as %s-%s",
+				pkgName, existing.Registry, existingImage, ref, pkgName, resolved.Registry.Name)
+		}
+	}
+
 	// Verification: hard gate before any content lands on disk.
 	// Binds the tag-resolved digest (info.Digest); bundle lookup falls
 	// back to the platform-child digest (info.ChildDigest) for
@@ -147,13 +185,6 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		return nil, fmt.Errorf("pull: %w", annotatePullError(err, resolved.Registry.URL))
 	}
 	util.LogInfo("Unpacking to package directory...")
-	// Package name is the basename of the image path, not the full path.
-	// Otherwise an install of "dilly/crane" would try to write
-	// ~/.dropzone/bin/dilly/crane which has a directory in it.
-	pkgName := resolved.Image
-	if i := strings.LastIndex(pkgName, "/"); i >= 0 {
-		pkgName = pkgName[i+1:]
-	}
 	result, err := shim.Build(shim.BuildInput{
 		Name:            pkgName,
 		Digest:          info.Digest,
@@ -367,4 +398,20 @@ func annotatePullError(err error, registryURL string) error {
 			"    chainctl auth configure-docker\n"+
 			"Then re-run dz install. Sessions are short-lived; if you've authenticated before, run those two commands again to refresh.",
 		err)
+}
+
+// validatePackageName rejects local package names that would break the
+// bin-dir layout or PATH resolution: path separators, emptiness, and
+// dot-prefixed hidden names.
+func validatePackageName(name string) error {
+	if name == "" {
+		return errors.New("package name is empty")
+	}
+	if strings.ContainsAny(name, "/\\") {
+		return errors.New("package name must not contain path separators")
+	}
+	if name == "." || name == ".." || strings.HasPrefix(name, ".") {
+		return errors.New("package name must not be dot-prefixed")
+	}
+	return nil
 }
