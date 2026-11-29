@@ -6,22 +6,31 @@ import (
 	"testing"
 )
 
-func TestDefaultConfigSeedsChainguard(t *testing.T) {
+// Regression for the Nov 2025 P0 found by the postsubmit smoke: the
+// chainguard seed's anonymous pulls died (Hub mirrors + cgr.dev free
+// tier both auth-gated). The default seed is now the project's own
+// signed fixture; chainguard stays as a documented non-default entry.
+func TestDefaultConfigSeedsFixture(t *testing.T) {
 	cfg, err := DefaultConfig()
 	if err != nil {
 		t.Fatalf("DefaultConfig: %v", err)
 	}
-	if cfg.DefaultRegistry != "chainguard" {
-		t.Errorf("default registry: got %q, want chainguard", cfg.DefaultRegistry)
+	if cfg.DefaultRegistry != "dz-smoke" {
+		t.Errorf("default registry: got %q, want dz-smoke", cfg.DefaultRegistry)
 	}
-	if len(cfg.Registries) != 1 || cfg.Registries[0].Name != "chainguard" {
-		t.Fatalf("expected one chainguard registry, got %+v", cfg.Registries)
+	if len(cfg.Registries) != 2 {
+		t.Fatalf("expected 2 seeded registries (dz-smoke, chainguard), got %+v", cfg.Registries)
 	}
-	if cfg.Registries[0].CosignPolicy == nil {
-		t.Fatal("chainguard registry must have a cosign policy seeded")
+	fixture := cfg.Registries[0]
+	if fixture.Name != "dz-smoke" || fixture.URL != "ghcr.io/uhryniuk" {
+		t.Fatalf("fixture entry: %+v", fixture)
 	}
-	if cfg.Registries[0].CosignPolicy.IdentityRegex == "" {
-		t.Error("chainguard cosign identity_regex is empty")
+	if fixture.CosignPolicy == nil || fixture.CosignPolicy.Issuer == "" || fixture.CosignPolicy.IdentityRegex == "" {
+		t.Fatal("dz-smoke registry must have a complete cosign policy")
+	}
+	chainguard := cfg.Registries[1]
+	if chainguard.Name != "chainguard" || chainguard.CosignPolicy == nil {
+		t.Fatalf("chainguard entry must stay configured with a policy: %+v", chainguard)
 	}
 }
 
@@ -32,8 +41,8 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.DefaultRegistry != "chainguard" {
-		t.Errorf("want chainguard default when file missing, got %q", cfg.DefaultRegistry)
+	if cfg.DefaultRegistry != "dz-smoke" {
+		t.Errorf("want dz-smoke default when file missing, got %q", cfg.DefaultRegistry)
 	}
 }
 
@@ -58,8 +67,9 @@ func TestSaveLoadRoundTripPreservesRegistries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(loaded.Registries) != 2 {
-		t.Fatalf("round-trip registry count: got %d, want 2", len(loaded.Registries))
+	// defaults seed 2 (dz-smoke, chainguard) + the mycorp upsert = 3
+	if len(loaded.Registries) != 3 {
+		t.Fatalf("round-trip registry count: got %d, want 3", len(loaded.Registries))
 	}
 	found, ok := loaded.FindRegistry("mycorp")
 	if !ok {
@@ -76,7 +86,8 @@ func TestUpsertAndRemoveRegistry(t *testing.T) {
 	cfg.UpsertRegistry(RegistryConfig{Name: "a", URL: "a.example"})
 	cfg.UpsertRegistry(RegistryConfig{Name: "a", URL: "a.example/v2"})
 
-	if len(cfg.Registries) != 2 {
+	// defaults seed 2; upserting "a" twice adds one entry -> 3
+	if len(cfg.Registries) != 3 {
 		t.Fatalf("upsert should replace in place, got %d entries", len(cfg.Registries))
 	}
 	a, _ := cfg.FindRegistry("a")
@@ -154,7 +165,7 @@ registries:
 func TestLoadBackfillsSeededRegistryWhenFileHasNone(t *testing.T) {
 	// A config from before the registry schema landed (only
 	// local_store_path) — or a hand-emptied config — must still produce
-	// a usable Config with the chainguard entry seeded. Without this,
+	// a usable Config with the seeded registries restored. Without this,
 	// `dz install jq` fails with "no default registry configured" and
 	// the user has to delete the file or hand-edit it.
 	tmpDir := t.TempDir()
@@ -166,11 +177,11 @@ func TestLoadBackfillsSeededRegistryWhenFileHasNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.DefaultRegistry != "chainguard" {
-		t.Errorf("default registry: got %q, want chainguard (backfilled)", cfg.DefaultRegistry)
+	if cfg.DefaultRegistry != "dz-smoke" {
+		t.Errorf("default registry: got %q, want dz-smoke (backfilled)", cfg.DefaultRegistry)
 	}
-	if len(cfg.Registries) != 1 || cfg.Registries[0].Name != "chainguard" {
-		t.Errorf("registries: got %+v, want chainguard seed", cfg.Registries)
+	if len(cfg.Registries) != 2 || cfg.Registries[0].Name != "dz-smoke" {
+		t.Errorf("registries: got %+v, want dz-smoke seed first", cfg.Registries)
 	}
 	if cfg.Registries[0].CosignPolicy == nil {
 		t.Error("backfilled chainguard entry should carry its cosign policy")

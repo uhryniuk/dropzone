@@ -8,7 +8,8 @@ import (
 )
 
 // seedManager builds a Manager over a fresh DefaultConfig (which pre-seeds
-// the chainguard registry) plus any extra registries the test needs. The
+// the dz-smoke fixture registry) plus any extra registries the test
+// needs. The
 // save callback is a no-op; Add/Remove persistence is covered by the
 // round-trip test in the config package.
 func seedManager(t *testing.T, extras ...config.RegistryConfig) *Manager {
@@ -29,8 +30,8 @@ func TestResolveShortFormUsesDefaultRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if ref.Registry.Name != "chainguard" {
-		t.Errorf("registry: got %q, want chainguard", ref.Registry.Name)
+	if ref.Registry.Name != "dz-smoke" {
+		t.Errorf("registry: got %q, want dz-smoke (default seed)", ref.Registry.Name)
 	}
 	if ref.Image != "jq" || ref.Tag != "latest" {
 		t.Errorf("image/tag: got %q/%q, want jq/latest", ref.Image, ref.Tag)
@@ -159,7 +160,7 @@ func TestResolveTrimsWhitespace(t *testing.T) {
 func TestFullReferenceFormatsCorrectly(t *testing.T) {
 	m := seedManager(t)
 	ref, _ := m.Resolve("jq:1.7.1")
-	if got := ref.FullReference(); got != "docker.io/chainguard/jq:1.7.1" {
+	if got := ref.FullReference(); got != "ghcr.io/uhryniuk/jq:1.7.1" {
 		t.Errorf("FullReference: got %q", got)
 	}
 }

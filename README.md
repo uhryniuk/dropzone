@@ -35,40 +35,38 @@ sudo mv dz /usr/local/bin/
 # Install never touches your rc files on its own.
 dz path setup
 
-# Install a tool. Short names resolve against the seeded chainguard
-# registry, whose public catalog verifies with zero configuration.
-dz install jq
-# Installed jq latest (sha256:6ff492798671…)
-#   Registry: docker.io/chainguard
+# Install the seeded fixture. dz-smoke is dropzone's own signed image
+# (ghcr.io/uhryniuk/dz-smoke — dropzone itself), signed by this repo's
+# CI. It proves the whole pipeline on first run: real GHCR pull, real
+# Fulcio cert, real Rekor inclusion proof, policy pinned to this repo.
+dz install dz-smoke
+# Installed dz-smoke latest (sha256:9a4be2c07f11…)
+#   Registry: ghcr.io/uhryniuk/dz-smoke
 #   Platform: linux/arm64
 #   Binary:   /home/you/.dropzone/bin/jq
-#   Signed by: https://github.com/chainguard-images/images/.github/workflows/…@refs/…
+#   Signed by: https://github.com/uhryniuk/dropzone/.github/workflows/fixture.yml@refs/tags/v0.2.0
 #   Issuer:    https://token.actions.githubusercontent.com
-#   Attestations:
-#     SBOM:        SPDX (142 components)
-#     Provenance:  https://github.com/chainguard-images/…
-#     Vuln scan:   0C / 0H / 2M / 7L (scanned 2026-11-28)
 
 # Use it like any other tool. The binary is the publisher's own —
-# unpacked with its bundled loader and libraries, not rewritten.
-echo '{"hello": "world"}' | jq -r .hello
-# world
+# unpacked with its bundled libraries, not rewritten.
+dz-smoke version
+# dropzone v0.2.0 (commit 55037a9, built 2026-11-29)
 
 # See everything you have and exactly where the bits came from.
 dz list
-# NAME   TAG      DIGEST         SOURCE                   SIGNED  INSTALLED
-# jq     latest   sha256:6ff492… docker.io/chainguard/jq  yes     2026-11-29 05:12
+# NAME      TAG      DIGEST         SOURCE                  SIGNED  INSTALLED
+# dz-smoke  latest   sha256:9a4be2… ghcr.io/uhryniuk/dz-smoke yes   2026-11-29 05:12
 
 # Check upstream: same-tag digest drift (CVE-patch rebuilds of e.g.
 # `latest` or `3.7` — the thing traditional package managers miss)
 # plus newer tags. Nothing changes until you confirm.
 dz update
 # NAME   INSTALLED              AVAILABLE              REASON
-# jq     latest (sha256:6ff492…) up to date             -
+# dz-smoke latest (sha256:9a4be2…) up to date           -
 
 # A rebuild breaks your tooling? The previous digest is always retained.
 dz rollback jq
-# Rolled jq back to latest (sha256:6ff492798671…)
+# Rolled dz-smoke back to latest (sha256:9a4be2c07f11…)
 
 # Pin an exact digest when you want reproducibility over freshness.
 dz install ghcr.com/your-org/your-tool@sha256:ab12cd34…
@@ -83,12 +81,12 @@ dz doctor
 dz remove jq
 ```
 
-Targets accept short names (`jq`), configured-registry names (`chainguard/python`), hostname URLs without prior setup (`gitea.example.com/owner/repo`), and digest pins (`img@sha256:…`).
+Targets accept short names (`dz-smoke`), configured-registry names (`chainguard/python`), hostname URLs without prior setup (`gitea.example.com/owner/repo`), and digest pins (`img@sha256:…`).
 
 ## How it works
 
 ```
- dz install chainguard/jq
+ dz install chainguard/python    # chainctl-authenticated users
  ┌──────────────────┐
  │ resolve ref      │ jq → registry/image/tag → tag-resolved digest
  └────────┬─────────┘
@@ -121,7 +119,7 @@ Targets accept short names (`jq`), configured-registry names (`chainguard/python
 
 ## Registries
 
-`docker.io/chainguard` is seeded on first run — a public catalog of signed CLI tools that verifies with zero setup. It's a starting point, not a fence:
+The default seed is **`dz-smoke`** — dropzone's own signed fixture on GHCR, signed keylessly by this repo's CI under a pinned identity. First-run verification therefore depends on nothing third-party. (Historical note: the v0.1 seed was Chainguard's public catalog; Chainguard has since auth-gated its Docker Hub mirrors and cgr.dev free tier, which broke anonymous first-run installs — the chainguard entry stays configured for users with a `chainctl` login.) Real-world sources are one command away:
 
 ```sh
 # GHCR — public images pull anonymously; private needs a PAT (read:packages)

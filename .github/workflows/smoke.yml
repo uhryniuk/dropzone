@@ -1,6 +1,6 @@
 # Post-submit design-adherence gate: install, verify, run, drift-check,
-# and reconcile against the REAL ecosystem (Chainguard's live catalog,
-# real cosign bundles, real TUF root) on every push to main, plus a
+# and reconcile against the real ecosystem (GHCR anonymous pulls, real
+# cosign bundles, real Fulcio/Rekor) on every push to main, plus a
 # weekly schedule to catch registry/sigstore-side drift with no code
 # changes. This is the standing check that the README's core claim —
 # "verified installs from signed container images" — stays true.
@@ -52,23 +52,28 @@ jobs:
           echo "$HOME/.dropzone/bin" >> "$GITHUB_PATH"
 
       # ----- Linux: the full verified-install story -----
-      - name: Install jq (verified)
+      # dz-smoke is the project's own signed fixture (ghcr.io/uhryniuk/
+      # dz-smoke, published by fixture.yml on every tag). The seeded
+      # policy pins this repo's GitHub Actions identity, so this step
+      # exercises the complete keyless-verification path against real
+      # GHCR + real Fulcio/Rekor.
+      - name: Install dz-smoke (verified)
         if: matrix.happy_path == 'true'
         run: |
-          ./dz install jq 2>&1 | tee install.log
-          grep -q "Installed jq" install.log
+          ./dz install dz-smoke 2>&1 | tee install.log
+          grep -q "Installed dz-smoke" install.log
           grep -q "Signed by:" install.log
 
       - name: Run the installed tool
         if: matrix.happy_path == 'true'
         run: |
-          echo '{"hello": "world"}' | jq -r .hello | grep -qx world
+          dz-smoke version | grep -q "dropzone"
 
       - name: Metadata records verification
         if: matrix.happy_path == 'true'
         run: |
-          cat "$HOME/.dropzone/packages/jq/"*/metadata.json
-          jq -e '.signature_verified == true' "$HOME/.dropzone/packages/jq/"*/metadata.json
+          cat "$HOME/.dropzone/packages/dz-smoke/"*/metadata.json
+          jq -e '.signature_verified == true' "$HOME/.dropzone/packages/dz-smoke/"*/metadata.json
 
       # Regression canary for #1: an unchanged multi-arch tag must NOT
       # report same-tag drift. If this fails, install/update digest
@@ -96,8 +101,8 @@ jobs:
       - name: Remove cleanly
         if: matrix.happy_path == 'true'
         run: |
-          ./dz remove jq
-          test ! -e "$HOME/.dropzone/bin/jq"
+          ./dz remove dz-smoke
+          test ! -e "$HOME/.dropzone/bin/dz-smoke"
           ./dz doctor
 
       # ----- macOS: the honest platform-error path -----
@@ -105,13 +110,13 @@ jobs:
         if: matrix.happy_path == 'false'
         run: |
           set +e
-          out=$(./dz install jq 2>&1)
+          out=$(./dz install dz-smoke 2>&1)
           code=$?
           set -e
           echo "$out"
           echo "exit=$code"
           if [ "$code" -eq 0 ]; then
-            echo "::error::chainguard/jq installed on darwin — platform gate broke"
+            echo "::error::dz-smoke installed on darwin — platform gate broke"
             exit 1
           fi
           case "$out" in
