@@ -232,6 +232,10 @@ func (a *App) newInstallCommand() *cobra.Command {
 				Force:         force,
 			})
 			if err != nil {
+				if errors.Is(err, packagehandler.ErrAlreadyInstalled) {
+					fmt.Fprintf(cmd.OutOrStdout(), "Already installed at this digest. Use --force to reinstall.\n")
+					return nil
+				}
 				return err
 			}
 			out := cmd.OutOrStdout()
