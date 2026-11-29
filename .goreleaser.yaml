@@ -6,7 +6,7 @@ before:
 
 builds:
   - id: dropzone
-    binary: dropzone
+    binary: dz
     main: ./cmd/dropzone
     env:
       - CGO_ENABLED=0
@@ -31,6 +31,11 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats:
       - tar.gz
+    files:
+      # the bootstrap installer rides in every archive, so air-gapped
+      # machines can checksum it against the release and run it offline
+      - src: install.sh
+        dst: install.sh
 
 changelog:
   use: git
