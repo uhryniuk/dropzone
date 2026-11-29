@@ -2,10 +2,17 @@ package app
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	gcrregistry "github.com/google/go-containerregistry/pkg/registry"
+
+	"github.com/uhryniuk/dropzone/internal/config"
+	"github.com/uhryniuk/dropzone/internal/registry"
 )
 
 // runCmdInHome boots an App with HOME=tmp, runs `dz <args...>`, and
@@ -196,5 +203,101 @@ func TestRemoveRegistryUnknownErrors(t *testing.T) {
 	_, _, err := runCmdInHome(t, "remove", "registry", "never-added")
 	if err == nil {
 		t.Error("expected error removing unknown registry")
+	}
+}
+
+// Regression for design doc §7.1 / issue #46: one-argument registry add
+// derives the name from the URL verbatim (non-interactive callers never
+// see a prompt), and the noun group (dz registry / dz reg) works with
+// real config persistence.
+func TestRegistryNounGroupAddDerivedName(t *testing.T) {
+	srv := httptest.NewServer(gcrregistry.New())
+	t.Cleanup(srv.Close)
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	out, home, err := runCmdInHome(t, "registry", "add", hostAddr)
+	if err != nil {
+		t.Fatalf("dz registry add <url>: %v (out=%s)", err, out)
+	}
+
+	cfg, err := config.Load(filepath.Join(home, ".dropzone", "config", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.FindRegistry(hostAddr); !ok {
+		t.Fatalf("registry not stored under URL-verbatim name: %+v (out=%s)", cfg.Registries, out)
+	}
+}
+
+func TestRegistryNounGroupTwoArgAdd(t *testing.T) {
+	srv := httptest.NewServer(gcrregistry.New())
+	t.Cleanup(srv.Close)
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	out, home, err := runCmdInHome(t, "reg", "add", "greata", hostAddr)
+	if err != nil {
+		t.Fatalf("dz reg add greata <url>: %v (out=%s)", err, out)
+	}
+	cfg, err := config.Load(filepath.Join(home, ".dropzone", "config", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.FindRegistry("greata"); !ok {
+		t.Fatalf("named registry missing: %+v (out=%s)", cfg.Registries, out)
+	}
+}
+
+// dz registry repos <host>: auth-gated catalogs produce login guidance;
+// with stored credentials the catalog renders.
+func TestRegistryReposCommand(t *testing.T) {
+	var handler http.HandlerFunc = func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/_catalog":
+			if r.Header.Get("Authorization") == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"errors":[{"code":"UNAUTHORIZED"}]}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"repositories":["dilly/crane","dilly/scraper-mock"]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	// Without credentials: login guidance (SilenceErrors routes the
+	// message through the returned error).
+	_, _, err := runCmdInHome(t, "registry", "repos", hostAddr)
+	if err == nil {
+		t.Fatal("repos without auth should error")
+	}
+	if !strings.Contains(err.Error(), "dz login") {
+		t.Errorf("want login guidance, got: %v", err)
+	}
+
+	// With stored credentials: the chained keychain authenticates and
+	// the catalog renders. Write auth.json, then run via a fresh home.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	auth := registry.NewAuthStore(filepath.Join(home, ".dropzone", "auth.json"))
+	if err := auth.Save(hostAddr, "dilly", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	a := New()
+	root := a.SetupCommands()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"registry", "repos", hostAddr})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("repos with auth: %v", err)
+	}
+	if !strings.Contains(out.String(), "dilly/crane") || !strings.Contains(out.String(), "dilly/scraper-mock") {
+		t.Errorf("catalog not rendered: %s", out.String())
 	}
 }

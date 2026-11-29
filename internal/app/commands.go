@@ -63,12 +63,72 @@ func (a *App) SetupCommands() *cobra.Command {
 	rootCmd.AddCommand(a.newLogoutCommand())
 	rootCmd.AddCommand(a.newPathCommand())
 	rootCmd.AddCommand(a.newRollbackCommand())
+	rootCmd.AddCommand(a.newRegistryGroupCommand())
 	rootCmd.AddCommand(a.newDoctorCommand())
 	rootCmd.AddCommand(a.newPurgeCommand())
 	// Cobra ships shell completion as a built-in subcommand; enabling
 	// it just means not hiding it. Users get
 	// `dz completion bash > /etc/bash_completion.d/dz` etc. for free.
 	return rootCmd
+}
+
+// newRegistryGroupCommand is the discoverable noun group for registry
+// management (dz registry / dz reg). The v0.1 verb-first spellings
+// (dz add registry / dz list registries / dz remove registry) remain
+// wired to the same handlers. Design: docs/design/registry-and-discovery.md §4.
+func (a *App) newRegistryGroupCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "registry",
+		Aliases: []string{"reg"},
+		Short:   "Manage OCI registries as package sources",
+		Long: `Add, list, browse, enable/disable, and remove the registries
+dropzone treats as package sources. Every registry entry carries its
+own cosign policy — adding a registry is not trusting it.`,
+	}
+	cmd.AddCommand(a.newAddRegistryCommand("add"))
+	cmd.AddCommand(a.newListRegistriesCommand("list", []string{"ls"}))
+	cmd.AddCommand(a.newRemoveRegistryCommand("remove", []string{"rm"}))
+	cmd.AddCommand(a.newRegistryReposCommand())
+	return cmd
+}
+
+func (a *App) newRegistryReposCommand() *cobra.Command {
+	var refresh bool
+	cmd := &cobra.Command{
+		Use:   "repos <name-or-host>",
+		Short: "List the repositories a registry offers (its catalog)",
+		Long: `Browse one source: the /v2/_catalog listing. Registries that
+auth-gate the catalog need dz login first; registries that disable the
+catalog (Docker Hub, GHCR) can't be browsed — use dz tags per image.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target := args[0]
+			names, err := a.RegistryManager.Catalog(cmd.Context(), target, refresh)
+			if err != nil {
+				if errors.Is(err, registry.ErrCatalogAuth) {
+					return fmt.Errorf(
+						"registry %q requires authentication to list its catalog. Run: dz login %s",
+						target, strings.SplitN(target, "/", 2)[0])
+				}
+				if errors.Is(err, registry.ErrCatalogUnavailable) {
+					return fmt.Errorf(
+						"registry %q does not expose /v2/_catalog — browse by image instead: dz tags <image> --registry %s",
+						target, target)
+				}
+				return err
+			}
+			out := cmd.OutOrStdout()
+			for _, n := range names {
+				fmt.Fprintln(out, n)
+			}
+			if len(names) == 0 {
+				fmt.Fprintln(out, "(no repositories)")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "Bypass the catalog cache")
+	return cmd
 }
 
 func (a *App) newRollbackCommand() *cobra.Command {
@@ -319,14 +379,15 @@ func (a *App) newListCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit machine-readable JSON instead of a table")
-	cmd.AddCommand(a.newListRegistriesCommand())
+	cmd.AddCommand(a.newListRegistriesCommand("registries", nil))
 	return cmd
 }
 
-func (a *App) newListRegistriesCommand() *cobra.Command {
+func (a *App) newListRegistriesCommand(use string, aliases []string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "registries",
-		Short: "List configured registries",
+		Use:     use,
+		Aliases: aliases,
+		Short:   "List configured registries",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			regs := a.RegistryManager.List()
 			if len(regs) == 0 {
@@ -367,16 +428,17 @@ func (a *App) newRemoveCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(a.newRemoveRegistryCommand())
+	cmd.AddCommand(a.newRemoveRegistryCommand("registry", nil))
 	return cmd
 }
 
-func (a *App) newRemoveRegistryCommand() *cobra.Command {
+func (a *App) newRemoveRegistryCommand(use string, aliases []string) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use:   "registry <name>",
-		Short: "Unregister an OCI registry",
-		Args:  cobra.ExactArgs(1),
+		Use:     use + " <name>",
+		Aliases: aliases,
+		Short:   "Unregister an OCI registry",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 
@@ -764,11 +826,11 @@ func (a *App) newAddCommand() *cobra.Command {
 		Use:   "add",
 		Short: "Add resources (registries)",
 	}
-	cmd.AddCommand(a.newAddRegistryCommand())
+	cmd.AddCommand(a.newAddRegistryCommand("registry"))
 	return cmd
 }
 
-func (a *App) newAddRegistryCommand() *cobra.Command {
+func (a *App) newAddRegistryCommand(use string) *cobra.Command {
 	var (
 		template       string
 		identityIssuer string
@@ -776,13 +838,17 @@ func (a *App) newAddRegistryCommand() *cobra.Command {
 		makeDefault    bool
 	)
 	cmd := &cobra.Command{
-		Use:   "registry <name> <url>",
+		Use:   use + " <url> [name]",
 		Short: "Register an OCI registry as a package source",
 		Long: `Register an OCI registry. URL can be a host ("docker.io") or a
 namespace path ("docker.io/chainguard"). Use --template for one of the
 common signing providers, or --identity-issuer + --identity-regex for
 a custom cosign keyless policy. A registry without a policy will
 require --allow-unsigned at install time.
+
+With one argument the URL becomes the registry name (an optional short
+alias is prompted for on interactive terminals — press enter to keep
+the URL). With two arguments the first is the name.
 
 Templates:
   chainguard  fully-formed policy for Chainguard's build pipeline
@@ -791,12 +857,22 @@ Templates:
   google      Issuer pinned to Google OIDC; supply --identity-regex
 
 Examples:
-  dz add registry mycorp registry.mycorp.example/signed \\
+  dz registry add git.greatape.dev
+  dz registry add greata git.greatape.dev
+  dz add registry mycorp registry.mycorp.example/signed \
       --template github --identity-regex 'https://github.com/mycorp/.*'
   dz add registry hub-mirror docker.io --default`,
-		Args: cobra.ExactArgs(2),
+		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name, url := args[0], args[1]
+			var url, name string
+			if len(args) == 2 {
+				name, url = args[0], args[1]
+			} else {
+				url = args[0]
+			}
+			if name == "" {
+				name = resolveRegistryAlias(cmd.InOrStdin(), cmd.OutOrStdout(), url)
+			}
 
 			r := registry.Registry{Name: name, URL: url}
 
@@ -1093,4 +1169,25 @@ func shortDigest(d string) string {
 // this package so most of commands.go doesn't care about the import path.
 func onPath(dir string) bool {
 	return hostintegration.OnPath(dir)
+}
+
+// resolveRegistryAlias derives a registry name for one-argument adds:
+// on interactive terminals, prompt once for a short alias (empty answer
+// keeps the URL); non-interactive callers get the URL verbatim —
+// scripts never block on a prompt (design §7.1).
+func resolveRegistryAlias(in io.Reader, out io.Writer, url string) string {
+	if !term.IsTerminal(int(syscall.Stdin)) {
+		return url
+	}
+	fmt.Fprintf(out, "Short alias for %s [press enter to use the URL]: ", url)
+	reader := bufio.NewReader(in)
+	line, err := reader.ReadString('\n')
+	if err != nil && line == "" {
+		return url
+	}
+	alias := strings.TrimSpace(line)
+	if alias == "" {
+		return url
+	}
+	return alias
 }
