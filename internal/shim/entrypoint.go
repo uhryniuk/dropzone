@@ -122,7 +122,7 @@ func checkExecutable(absPath, hostOS, hostArch string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open entrypoint: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	// Sniff the first few bytes. ELF starts with 0x7F 'E' 'L' 'F'.
 	// Mach-O has four magic numbers (two variants × two endian orders).
@@ -162,7 +162,7 @@ func verifyELFArch(path, hostArch string) error {
 	if err != nil {
 		return fmtError(ErrNotExecutable, "parse ELF: %s", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	want := map[string]elf.Machine{
 		"amd64": elf.EM_X86_64,
@@ -179,7 +179,7 @@ func verifyMachOArch(path, hostArch string) error {
 	if err != nil {
 		return fmtError(ErrNotExecutable, "parse Mach-O: %s", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	want := map[string]macho.Cpu{
 		"amd64": macho.CpuAmd64,

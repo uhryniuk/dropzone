@@ -183,7 +183,7 @@ func copyDir(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		defer src.Close()
+		defer func() { _ = src.Close() }()
 
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -192,9 +192,13 @@ func copyDir(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		defer dst.Close()
-
-		_, err = dst.ReadFrom(src)
+		_, readErr := dst.ReadFrom(src)
+		if cerr := dst.Close(); err == nil {
+			err = cerr
+		}
+		if readErr != nil && err == nil {
+			err = readErr
+		}
 		return err
 	})
 }

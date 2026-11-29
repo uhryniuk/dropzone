@@ -27,7 +27,7 @@ func FindLoader(rootfs, entrypointRelPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	for _, prog := range f.Progs {
 		if prog.Type != elf.PT_INTERP {

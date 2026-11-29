@@ -148,8 +148,8 @@ func TestUnsetShellRCRemovesOnlyTheMarkedBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _ := os.OpenFile(rc, os.O_APPEND|os.O_WRONLY, 0o644)
-	f.WriteString(after)
-	f.Close()
+	_, _ = f.WriteString(after)
+	_ = f.Close()
 
 	removed, _, err := h.UnsetShellRC()
 	if err != nil {

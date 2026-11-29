@@ -125,7 +125,7 @@ func TestBuildReplacesStalePackageDir(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(staging, rel)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		os.WriteFile(filepath.Join(staging, rel), []byte("stub"), 0o755)
+		_ = os.WriteFile(filepath.Join(staging, rel), []byte("stub"), 0o755)
 	}
 
 	_, err := Build(BuildInput{
