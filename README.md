@@ -13,10 +13,23 @@ A package manager for CLI tools that live in signed container images — like `b
 
 ## Install
 
-**Release tarball** (goreleaser artifacts for linux/darwin × amd64/arm64):
+**One-liner** (fetches the latest release, sha256-verifies it, installs to `/usr/local/bin` — falls back to `~/.local/bin` when that's not writable; never sudos from a pipe):
 
 ```sh
-curl -fsSL https://github.com/uhryniuk/dropzone/releases/latest/download/dropzone_LATEST_$(uname -s | tr A-Z a-z)_$(uname -m).tar.gz | tar xz
+curl -fsSL https://raw.githubusercontent.com/uhryniuk/dropzone/main/install.sh | sh
+```
+
+**Self-hosted mirror** (point `DZ_DOWNLOAD_URL` at your own release host — Gitea release attachments work; pass an explicit version):
+
+```sh
+curl -fsSL https://git.greatape.dev/dilly/dz/raw/branch/main/install.sh \
+  | DZ_DOWNLOAD_URL="https://git.greatape.dev/dilly/dz-media" sh -s -- v0.2.0
+```
+
+**Release tarball** (manual, for air-gapped machines — `install.sh` rides in every archive):
+
+```sh
+tar xzf dropzone_*_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz
 sudo mv dz /usr/local/bin/
 ```
 
