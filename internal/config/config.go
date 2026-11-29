@@ -12,13 +12,28 @@ import (
 
 // Default registry seed applied on first run when no config file exists.
 //
-// Chainguard publishes a public catalog of signed CLI tools that's a low-
-// friction starting point for new users (no account needed). We point the
-// default at their Docker Hub mirror because anonymous pulls work; their
-// primary registry at cgr.dev requires a free chainctl login. Users who
-// want cgr.dev can `dz add registry chainguard-cgr cgr.dev/chainguard`
-// or change `default_registry` in the config file.
+// The default seed is dz-smoke: THIS project's own signed fixture image
+// (ghcr.io/uhryniuk/dz-smoke — dropzone itself, scratch base, static
+// binary), signed keylessly by this repo's CI. It proves the whole
+// verified-install pipeline on first run with zero third-party
+// dependencies — historically this seed pointed at Chainguard's public
+// catalog, but Chainguard gated their Docker Hub mirrors and cgr.dev
+// free tier behind authentication (discovered by the postsubmit smoke,
+// Nov 2025), which broke the anonymous first-run experience for
+// everyone. chainguard stays configured below for users with a
+// chainctl login; users who want the full catalog can also flip
+// default_registry or add their own registries.
+//
+// The fixture policy pins this repo's GitHub Actions signing identity,
+// so `dz install dz-smoke` is a true end-to-end policy-verification
+// demonstration: you're verifying a signature made by exactly the CI
+// that built the tool you're running.
 const (
+	fixtureName          = "dz-smoke"
+	fixtureURL           = "ghcr.io/uhryniuk"
+	fixtureIssuer        = "https://token.actions.githubusercontent.com"
+	fixtureIdentityRegex = "^https://github\\.com/uhryniuk/dropzone/"
+
 	chainguardName          = "chainguard"
 	chainguardURL           = "docker.io/chainguard"
 	chainguardIssuer        = "https://token.actions.githubusercontent.com"
@@ -77,9 +92,19 @@ func DefaultConfig() (*Config, error) {
 	}
 	return &Config{
 		LocalStorePath:  filepath.Join(home, ".dropzone"),
-		DefaultRegistry: chainguardName,
+		DefaultRegistry: fixtureName,
 		Registries: []RegistryConfig{
 			{
+				Name: fixtureName,
+				URL:  fixtureURL,
+				CosignPolicy: &CosignPolicy{
+					Issuer:        fixtureIssuer,
+					IdentityRegex: fixtureIdentityRegex,
+				},
+			},
+			{
+				// Documented for users with a chainctl login; the
+				// Docker Hub mirror now requires authentication.
 				Name: chainguardName,
 				URL:  chainguardURL,
 				CosignPolicy: &CosignPolicy{

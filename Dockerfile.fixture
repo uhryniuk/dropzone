@@ -1,0 +1,25 @@
+# The dz-smoke fixture: dropzone itself as a minimal container.
+# scratch base + static dz binary — a real ELF entrypoint on both
+# architectures, no shell, nothing else. Used as the default seed
+# registry's image (proves the verified-install pipeline with zero
+# third-party dependencies) and as the postsubmit smoke target.
+#
+# Cross-compiles from the build platform: BUILDPLATFORM is the runner's
+# native platform, TARGETARCH is what buildx is building for.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=v0.0.0-fixture
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath \
+    -ldflags="-s -w -X github.com/uhryniuk/dropzone/internal/app.Version=${VERSION}" \
+    -o /out/dz ./cmd/dropzone
+
+FROM scratch
+COPY --from=build /out/dz /dz
+ENV HOME=/root
+ENTRYPOINT ["/dz"]

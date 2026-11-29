@@ -146,11 +146,20 @@ func TestListRegistriesShowsConfiguredEntries(t *testing.T) {
 	if !strings.Contains(got, "extra") {
 		t.Errorf("missing extra: %q", got)
 	}
-	// Default marker should be on the chainguard line.
+	// Default marker should be on the dz-smoke seed line (fixture is the
+	// default registry since the seed change; chainguard is non-default).
+	markerOK := false
 	for _, line := range strings.Split(got, "\n") {
-		if strings.Contains(line, "chainguard") && !strings.Contains(line, "*") {
-			t.Errorf("chainguard line missing * default marker: %q", line)
+		if strings.Contains(line, "dz-smoke") {
+			if strings.Contains(line, "*") {
+				markerOK = true
+			} else {
+				t.Errorf("dz-smoke line missing * default marker: %q", line)
+			}
 		}
+	}
+	if !markerOK {
+		t.Errorf("dz-smoke line not found in list output: %q", got)
 	}
 }
 

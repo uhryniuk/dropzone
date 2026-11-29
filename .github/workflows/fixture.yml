@@ -1,0 +1,72 @@
+# Publishes the dropzone smoke-fixture image: dropzone itself, packaged
+# as a multi-arch container (scratch base, static dz binary as the
+# entrypoint), signed keylessly with cosign under this repo's GitHub
+# identity. This is the default seed registry's image AND the postsubmit
+# smoke target — a first-party fixture means the zero-config verified
+# first install never depends on third-party catalog availability.
+#
+# One-time operator step after the first publish: flip the ghcr.io/
+# uhryniuk/dz-smoke package to public (Packages -> dz-smoke -> Package
+# settings -> Change visibility).
+name: fixture
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write # cosign keyless signing
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up QEMU (multi-arch)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Derive image tag
+        id: meta
+        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push (multi-arch)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.fixture
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false # keep the index to exactly [linux/amd64, linux/arm64]; provenance attestations add unknown/unknown entries our pull skips but the fixture should stay minimal
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/dz-smoke:v${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/dz-smoke:latest
+          build-args: |
+            VERSION=${{ github.ref_name }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign the image (keyless, this repo's identity)
+        run: |
+          cosign sign --yes ghcr.io/${{ github.repository_owner }}/dz-smoke:v${{ steps.meta.outputs.tag }}
+          cosign sign --yes ghcr.io/${{ github.repository_owner }}/dz-smoke:latest
