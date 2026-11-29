@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	gcrremote "github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 func TestFetchBundleViaSidecarTag(t *testing.T) {
@@ -162,4 +164,116 @@ func mustTarLayer(t *testing.T, name string, content []byte) v1.Layer {
 		t.Fatal(err)
 	}
 	return layer
+}
+
+// Regression for issue #1 (secondary): index-digest signing convention.
+// GHCR + `cosign sign image:tag` sign the tag-resolved (index) digest;
+// Chainguard signs platform children. FetchBundle tries the primary
+// digest first and falls back, reporting which digest the bundle binds.
+func TestFetchBundleIndexThenChildFallback(t *testing.T) {
+	srv := httptest.NewServer(gcrregistry.New())
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	client := NewClient("").WithTransport(srv.Client().Transport)
+	remoteOpts := append(client.opts, gcrremote.WithTransport(srv.Client().Transport))
+
+	mainImg := mustEmptyImage(t)
+	mainRef, _ := name.ParseReference(host + "/foo:latest")
+	if err := gcrremote.Write(mainRef, mainImg, remoteOpts...); err != nil {
+		t.Fatal(err)
+	}
+	// Wrap in an index: the tag resolves to the index digest; the
+	// platform child is mainImg's digest.
+	idx := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+		Add: mainImg,
+		Descriptor: v1.Descriptor{
+			MediaType: types.MediaType("application/vnd.oci.image.manifest.v1+json"),
+			Platform:  &v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH},
+		},
+	})
+	idxDigest, err := idx.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxRef, _ := name.ParseReference(host + "/foo:idx")
+	if err := gcrremote.WriteIndex(idxRef, idx, remoteOpts...); err != nil {
+		t.Fatal(err)
+	}
+	childDigest, err := mainImg.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const bundleJSON = `{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","content":"placeholder"}`
+	pushSidecar := func(digest v1.Hash) {
+		t.Helper()
+		sidecarImg, err := mutate.Append(empty.Image, mutate.Addendum{
+			Layer:       mustTarLayer(t, "sig", []byte("payload")),
+			Annotations: map[string]string{"dev.sigstore.cosign/bundle": bundleJSON},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecarTag, err := digestToSidecarTag(digest.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecarRef, _ := name.ParseReference(host + "/foo:" + sidecarTag)
+		if err := gcrremote.Write(sidecarRef, sidecarImg, remoteOpts...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := ResolvedRef{Registry: &Registry{Name: "fake", URL: host}, Image: "foo", Tag: "idx"}
+
+	// Case 1: index-digest signing (GHCR convention). Sidecar only on
+	// the index digest — fallback to child yields nothing, primary wins.
+	pushSidecar(idxDigest)
+	got, err := client.FetchBundle(context.Background(), ref, idxDigest.String(), childDigest.String())
+	if err != nil {
+		t.Fatalf("index-signed fetch: %v", err)
+	}
+	if got.BoundDigest != idxDigest.String() {
+		t.Errorf("BoundDigest: got %q, want index digest %q", got.BoundDigest, idxDigest.String())
+	}
+	if string(got.Modern) != bundleJSON {
+		t.Errorf("bundle mismatch")
+	}
+
+	// Case 2: child-digest signing (Chainguard convention). Sidecar only
+	// on the child — primary (index) misses, fallback finds it. Repo
+	// "bar" carries only a child sidecar.
+	mainImg2 := mustEmptyImage(t)
+	mainRef2, _ := name.ParseReference(host + "/bar:latest")
+	if err := gcrremote.Write(mainRef2, mainImg2, remoteOpts...); err != nil {
+		t.Fatal(err)
+	}
+	childDigest2, _ := mainImg2.Digest()
+	pushSidecar2 := func(repo, digest string) {
+		t.Helper()
+		sidecarImg, err := mutate.Append(empty.Image, mutate.Addendum{
+			Layer:       mustTarLayer(t, "sig", []byte("payload")),
+			Annotations: map[string]string{"dev.sigstore.cosign/bundle": bundleJSON},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecarTag, err := digestToSidecarTag(digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecarRef, _ := name.ParseReference(host + "/" + repo + ":" + sidecarTag)
+		if err := gcrremote.Write(sidecarRef, sidecarImg, remoteOpts...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pushSidecar2("bar", childDigest2.String())
+	got2, err := client.FetchBundle(context.Background(),
+		ResolvedRef{Registry: &Registry{Name: "fake", URL: host}, Image: "bar", Tag: "latest"},
+		idxDigest.String(), childDigest2.String())
+	if err != nil {
+		t.Fatalf("child-signed fetch: %v", err)
+	}
+	if got2.BoundDigest != childDigest2.String() {
+		t.Errorf("BoundDigest: got %q, want child digest %q", got2.BoundDigest, childDigest2.String())
+	}
 }

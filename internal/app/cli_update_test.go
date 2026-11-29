@@ -20,6 +20,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	gcrremote "github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/uhryniuk/dropzone/internal/config"
 	"github.com/uhryniuk/dropzone/internal/hostintegration"
@@ -235,5 +236,142 @@ func TestCheckUpdateExcludesFloatingTags(t *testing.T) {
 			// fail with the offending tag
 			panic("floating tag leaked into NewerTags: " + t)
 		}
+	}
+}
+
+// pushOneLayerIndex is pushOneLayer wrapped in a manifest list — the
+// multi-arch shape every modern registry serves. Regression fixtures for
+// issue #1: all index-based update tests must go through this, not the
+// single-platform pushOneLayer, or the digest-identity bug class hides.
+func pushOneLayerIndex(t *testing.T, host, repo, tag string, marker []byte, transport http.RoundTripper) (v1.Hash, v1.Hash) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "usr/bin/tool", Mode: 0o755, Size: int64(len(binary)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(binary)
+	_ = tw.WriteHeader(&tar.Header{Name: "etc/marker", Mode: 0o644, Size: int64(len(marker)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(marker)
+	_ = tw.Close()
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(buf.Bytes())), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := img.ConfigFile()
+	cfg = cfg.DeepCopy()
+	cfg.OS = runtime.GOOS
+	cfg.Architecture = runtime.GOARCH
+	cfg.Config.Entrypoint = []string{"/usr/bin/tool"}
+	img, err = mutate.ConfigFile(img, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childDigest, _ := img.Digest()
+
+	idx := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{
+		Add: img,
+		Descriptor: v1.Descriptor{
+			MediaType: types.MediaType("application/vnd.oci.image.manifest.v1+json"),
+			Platform:  &v1.Platform{OS: runtime.GOOS, Architecture: runtime.GOARCH},
+		},
+	})
+	indexDigest, err := idx.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _ := name.ParseReference(host + "/" + repo + ":" + tag)
+	if err := gcrremote.WriteIndex(ref, idx, gcrremote.WithTransport(transport)); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	return indexDigest, childDigest
+}
+
+// Regression for #1: installing from a manifest-list image (the
+// real-world default) must NOT report same-tag drift when the tag is
+// unchanged. Before the fix, install recorded the platform-child digest
+// while update compared the index digest — always different, so
+// `dz update` re-installed on every run.
+func TestCheckUpdateIndexImageNoFalseDrift(t *testing.T) {
+	srv := httptest.NewServer(gcrregistry.New())
+	t.Cleanup(srv.Close)
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	indexDigest, childDigest := pushOneLayerIndex(t, hostAddr, "tool", "latest", []byte("v1-body"), srv.Client().Transport)
+	if indexDigest == childDigest {
+		t.Fatal("fixture broken: index digest equals child digest")
+	}
+
+	a := buildAppForRegistry(t, srv, hostAddr)
+	if _, err := a.PackageHandler.InstallPackage(context.Background(), "tool", packagehandler.InstallOptions{AllowUnsigned: true}); err != nil {
+		if strings.Contains(err.Error(), "dynamic loader") {
+			t.Skipf("dynamic test binary; skipping: %v", err)
+		}
+		t.Fatalf("InstallPackage: %v", err)
+	}
+
+	// Metadata carries both digests, Digest == index digest.
+	meta, err := a.LocalStore.GetMetadata("tool")
+	if err != nil {
+		t.Fatalf("GetMetadata: %v", err)
+	}
+	if meta.IndexDigest != indexDigest.String() {
+		t.Errorf("IndexDigest: got %q, want %q", meta.IndexDigest, indexDigest.String())
+	}
+	if meta.ChildDigest != childDigest.String() {
+		t.Errorf("ChildDigest: got %q, want %q", meta.ChildDigest, childDigest.String())
+	}
+
+	info, err := a.PackageHandler.CheckUpdate(context.Background(), "tool")
+	if err != nil {
+		t.Fatalf("CheckUpdate: %v", err)
+	}
+	if info.HasUpdate() {
+		t.Errorf("unchanged multi-arch tag must not report drift; got %+v", info)
+	}
+}
+
+// The drift signal must still fire for real rebuilds of index images:
+// same tag, new index digest.
+func TestCheckUpdateIndexImageDetectsRealDrift(t *testing.T) {
+	srv := httptest.NewServer(gcrregistry.New())
+	t.Cleanup(srv.Close)
+	hostAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	pushOneLayerIndex(t, hostAddr, "tool", "latest", []byte("v1-body"), srv.Client().Transport)
+
+	a := buildAppForRegistry(t, srv, hostAddr)
+	if _, err := a.PackageHandler.InstallPackage(context.Background(), "tool", packagehandler.InstallOptions{AllowUnsigned: true}); err != nil {
+		if strings.Contains(err.Error(), "dynamic loader") {
+			t.Skipf("dynamic test binary; skipping: %v", err)
+		}
+		t.Fatalf("InstallPackage: %v", err)
+	}
+
+	newIndex, _ := pushOneLayerIndex(t, hostAddr, "tool", "latest", []byte("v2-body-different"), srv.Client().Transport)
+
+	info, err := a.PackageHandler.CheckUpdate(context.Background(), "tool")
+	if err != nil {
+		t.Fatalf("CheckUpdate: %v", err)
+	}
+	if !info.SameTagRebuild() {
+		t.Errorf("real same-tag rebuild not detected; got %+v", info)
+	}
+	if info.CurrentDigest != newIndex.String() {
+		t.Errorf("CurrentDigest: got %q, want new index digest %q", info.CurrentDigest, newIndex.String())
 	}
 }

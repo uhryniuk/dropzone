@@ -21,9 +21,12 @@ import (
 // non-semver tags). Either or both may be set; both empty means no
 // update.
 type UpdateInfo struct {
-	Name             string
-	Registry         string
-	InstalledTag     string
+	Name         string
+	Registry     string
+	InstalledTag string
+	// InstalledDigest is the tag-resolved digest recorded at install
+	// time (IndexDigest in metadata; legacy metadata falls back to
+	// Digest).
 	InstalledDigest  string
 	CurrentDigest    string   // digest the registry currently serves for InstalledTag
 	NewerTags        []string // tags greater than InstalledTag

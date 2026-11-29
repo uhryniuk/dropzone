@@ -111,10 +111,20 @@ func (c *Client) Digest(ctx context.Context, r *Registry, image, tag string) (st
 
 // ImageInfo is the subset of image metadata dropzone needs post-pull.
 type ImageInfo struct {
-	// Digest is the resolved sha256 of the image manifest. For a manifest
-	// list this is the digest of the platform-specific entry that matched
-	// the host, not the index digest.
+	// Digest is the tag-resolved digest of the image: for a manifest list,
+	// the index digest; for a single-platform manifest, that manifest's
+	// digest. This is the canonical identity of what the user asked to
+	// install — it's what signature verification binds to (the ecosystem
+	// convention: `cosign sign image:tag` signs the tag-resolved digest),
+	// what update checks compare against, and what metadata records as
+	// the installed digest.
 	Digest string
+	// ChildDigest is the platform-specific manifest digest that was
+	// extracted (equal to Digest for single-platform images). Some
+	// publishers (Chainguard) sign each platform child in addition to the
+	// index; bundle and attestation lookups fall back to this digest when
+	// the index digest has no sidecar.
+	ChildDigest string
 	// Entrypoint is the image config's Entrypoint[]. Empty if the image
 	// declared none.
 	Entrypoint []string
@@ -162,8 +172,12 @@ func (c *Client) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) 
 	if err != nil {
 		return nil, fmt.Errorf("fetch descriptor %s: %w", full, err)
 	}
+	// The tag-resolved digest is the canonical identity of this install.
+	// All downstream bookkeeping (verification binding, metadata, update
+	// comparisons) keys off it — never off the platform child digest.
+	topDigest := desc.Digest.String()
 
-	img, platform, err := c.resolveImage(desc, opts)
+	img, platform, childDigest, err := c.resolveImage(desc, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -174,36 +188,35 @@ func (c *Client) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string) 
 		return nil, fmt.Errorf("extract rootfs: %w", err)
 	}
 
-	digest, err := img.Digest()
-	if err != nil {
-		return nil, fmt.Errorf("image digest: %w", err)
-	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("image config: %w", err)
 	}
 
 	return &ImageInfo{
-		Digest:     digest.String(),
-		Entrypoint: cfg.Config.Entrypoint,
-		Platform:   platform,
+		Digest:      topDigest,
+		ChildDigest: childDigest,
+		Entrypoint:  cfg.Config.Entrypoint,
+		Platform:    platform,
 	}, nil
 }
 
 // resolveImage turns a descriptor (which may be a manifest list or a
 // single-platform image) into a v1.Image matching the host platform, along
-// with the platform string we selected.
-func (c *Client) resolveImage(desc *gcrremote.Descriptor, opts []gcrremote.Option) (v1.Image, string, error) {
+// with the platform string we selected and the digest of the specific
+// manifest the image content came from (the platform child for index
+// images; the manifest itself for single-platform images).
+func (c *Client) resolveImage(desc *gcrremote.Descriptor, opts []gcrremote.Option) (v1.Image, string, string, error) {
 	hostOS, hostArch := util.HostOS(), util.HostArch()
 
 	if desc.MediaType.IsIndex() {
 		idx, err := desc.ImageIndex()
 		if err != nil {
-			return nil, "", fmt.Errorf("read manifest list: %w", err)
+			return nil, "", "", fmt.Errorf("read manifest list: %w", err)
 		}
 		manifest, err := idx.IndexManifest()
 		if err != nil {
-			return nil, "", fmt.Errorf("read manifest list body: %w", err)
+			return nil, "", "", fmt.Errorf("read manifest list body: %w", err)
 		}
 
 		var (
@@ -229,30 +242,31 @@ func (c *Client) resolveImage(desc *gcrremote.Descriptor, opts []gcrremote.Optio
 			}
 		}
 		if match == nil {
-			return nil, "", fmt.Errorf("%w: host %s/%s, image offers: %s",
+			return nil, "", "", fmt.Errorf("%w: host %s/%s, image offers: %s",
 				ErrNoMatchingPlatform, hostOS, hostArch, strings.Join(available, ", "))
 		}
 		img, err := idx.Image(*match)
 		if err != nil {
-			return nil, "", fmt.Errorf("fetch platform image: %w", err)
+			return nil, "", "", fmt.Errorf("fetch platform image: %w", err)
 		}
-		return img, hostOS + "/" + hostArch, nil
+		return img, hostOS + "/" + hostArch, match.String(), nil
 	}
 
-	// Single-platform image: verify platform and return.
+	// Single-platform image: verify platform and return. The child digest
+	// equals the tag-resolved digest here.
 	img, err := desc.Image()
 	if err != nil {
-		return nil, "", fmt.Errorf("read image: %w", err)
+		return nil, "", "", fmt.Errorf("read image: %w", err)
 	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
-		return nil, "", fmt.Errorf("read image config: %w", err)
+		return nil, "", "", fmt.Errorf("read image config: %w", err)
 	}
 	if cfg.OS != hostOS || cfg.Architecture != hostArch {
-		return nil, "", fmt.Errorf("%w: host %s/%s, image is %s/%s",
+		return nil, "", "", fmt.Errorf("%w: host %s/%s, image is %s/%s",
 			ErrNoMatchingPlatform, hostOS, hostArch, cfg.OS, cfg.Architecture)
 	}
-	return img, cfg.OS + "/" + cfg.Architecture, nil
+	return img, cfg.OS + "/" + cfg.Architecture, desc.Digest.String(), nil
 }
 
 // registryHost strips any namespace suffix from a URL (docker.io/chainguard → docker.io).

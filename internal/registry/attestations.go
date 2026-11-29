@@ -21,9 +21,13 @@ import (
 var ErrAttestationsNotFound = errors.New("no attestations for image")
 
 // FetchAttestations returns every in-toto attestation attached to the
-// image at imageDigest. Two paths, sidecar tag first (cosign's
-// sha256-<hex>.att, the dominant format today) and OCI 1.1 referrers as
-// fallback. Returns ErrAttestationsNotFound if neither yields any.
+// image at imageDigest. fallbackDigests are tried in order when the
+// primary digest has no attestation sidecar (mirrors FetchBundle: index
+// digest first, platform-child digest as fallback).
+//
+// Two paths, sidecar tag first (cosign's sha256-<hex>.att, the dominant
+// format today) and OCI 1.1 referrers as fallback. Returns
+// ErrAttestationsNotFound if nothing yields any.
 //
 // Each returned RawAttestation has its predicate type extracted; the
 // cosign package's SummarizeAttestations turns the slice into a
@@ -34,21 +38,26 @@ var ErrAttestationsNotFound = errors.New("no attestations for image")
 // the attestations live on the same registry path under the same access
 // model, so trust extends transitively. Cryptographic per-attestation
 // verification can land later if it matters.
-func (c *Client) FetchAttestations(ctx context.Context, ref ResolvedRef, imageDigest string) ([]cosign.RawAttestation, error) {
+func (c *Client) FetchAttestations(ctx context.Context, ref ResolvedRef, imageDigest string, fallbackDigests ...string) ([]cosign.RawAttestation, error) {
 	full := ref.Registry.URL + "/" + ref.Image
 	repo, err := name.NewRepository(full)
 	if err != nil {
 		return nil, fmt.Errorf("parse repo %q: %w", full, err)
 	}
 
-	atts, err := c.fetchSidecarAttestations(ctx, repo, imageDigest)
-	if err == nil && len(atts) > 0 {
-		return atts, nil
+	tryDigests := append([]string{imageDigest}, fallbackDigests...)
+	for _, digest := range tryDigests {
+		if digest == "" {
+			continue
+		}
+		atts, err := c.fetchSidecarAttestations(ctx, repo, digest)
+		if err == nil && len(atts) > 0 {
+			return atts, nil
+		}
+		if err != nil && !errors.Is(err, ErrAttestationsNotFound) {
+			return nil, err
+		}
 	}
-	if err != nil && !errors.Is(err, ErrAttestationsNotFound) {
-		return nil, err
-	}
-
 	// Fallback path lands when implementations stabilize on referrers
 	// for attestations. Not all registries support it yet; sidecar
 	// remains the common path.
