@@ -1,276 +1,273 @@
-# Dropzone Design Document
+# Dropzone Design Document — v2
 
-## 1. Introduction
+**Status: NORMATIVE.** This document is the product/design contract. PRs cite
+its sections in their Verification field. Changes are core-review (operator
+approval required). Supersedes the v0.1 document (git history).
 
-`dropzone` is a consumer CLI for installing binaries out of signed OCI container images onto a Linux or macOS host. It treats OCI registries as first-class package registries: users can add registries, browse catalogs, list tags, install the entrypoint binary of an image, and check for updates, all against the live registry. The extracted binary runs natively on the host; no container runtime is involved at use time.
+---
 
-For each install, dropzone selects the manifest-list entry matching the host OS and architecture (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`). Images that don't ship a matching platform entry are not installable, dropzone reports this clearly and does not attempt translation or VM-based execution. In practice this means Linux-only image catalogs (such as Chainguard's current offering) work on Linux hosts; macOS hosts need images that explicitly ship `darwin/*` platforms.
+## 1. Identity
 
-Signed images are the default, and signature verification is gated by a per-registry policy. Unsigned images refuse to install unless the user explicitly opts in with `--allow-unsigned`. On first run, dropzone seeds one registry: `docker.io/chainguard`, pre-configured with the correct cosign keyless identity policy. Chainguard publishes a public catalog of signed CLI tools, and `docker.io/chainguard` allows anonymous pulls, so it's a reasonable starting point for a new user. It is a recommended seed, not a hard-wired default; users can swap or supplement it with any other signed OCI registry. The out-of-the-box experience is to install CLI tools with a verified provenance trail: the binary came from a specific signing identity at a specific image digest, with whatever SBOM and SLSA provenance the publisher chose to attach.
+**Dropzone is mise-style ergonomics for container-native tools, with supply-chain teeth.**
 
-Dropzone stops at the signature. It does not make claims about whether the underlying image is minimal, CVE-patched, or hardened in any other content sense. Those are properties of how the image was built, attested by the publisher, and surfaced as install-time output for the user to read. Verifying the signature confirms who built it and which image digest they signed. Everything else flows from trusting that signing identity.
+- **mise-style:** `dz use jq` in a project directory installs `jq` and records
+  it in that project's `dz.yaml`. Tools follow you per-project; `dz.yaml` is
+  git-shareable so a team's toolchain is a file, not tribal knowledge.
+- **container-native:** packages ARE OCI images — the format every publisher
+  already ships. No repackaging, no custom format, no publisher participation
+  required.
+- **supply-chain teeth:** every install verifies a Sigstore signature against
+  a per-source identity policy and records exactly which digest was verified.
+  Fail-closed.
 
-## 2. Goals
+The one-line pitch: **"brew install, but what you run is exactly what the
+publisher signed."**
 
-*   **Use OCI registries as package registries.** Walk the `/v2/` distribution API directly for catalog, tags, and manifest operations. Behave like a registry client, not a `docker pull` wrapper.
-*   **Install binaries natively on the host.** Unpack the full image rootfs into a per-package directory, generate a wrapper script at `~/.dropzone/bin/<name>` that invokes the entrypoint from inside the bundled rootfs with library paths set appropriately. The user runs it like any other binary.
-*   **Verify provenance with cosign / Sigstore.** Every install performs keyless signature verification against a registry-specific policy. Fail closed unless the user opts in to an unsigned install.
-*   **Surface attestations on install.** Show signer identity, SBOM availability, SLSA provenance, and vulnerability-scan summary at install time so users have everything they need to judge whether to trust the publisher.
-*   **Update against the live registry.** `dz update` hits `/v2/<name>/tags/list` and digest endpoints for installed packages, detects rebuilds of the same tag (CVE-patch rolls) as well as newer tags, and re-shims.
-*   **Simplicity.** No Dockerfile authoring, no custom package format, no GPG, no credential store of our own. Consume OCI images that already exist on registries we can reach.
+## 2. Niche
 
-## 3. Non-goals (MVP)
+Four target users:
 
-*   Local package building. `dz build` is gone. Users do not author packages through dropzone.
-*   Publishing artifacts. No `dz push`. A future `dz publish` is plausible but out of scope.
-*   GPG or any signing scheme other than Sigstore.
-*   Non-OCI control planes (GitHub Releases, S3). Gone from the design.
-*   Automatic platform translation. We install whatever the registry resolves for the host OS + arch. If the manifest list has no compatible entry, install fails with a clear error. No Linux-on-macOS VM, no Rosetta-style translation.
-*   Multiple-binary packages. MVP installs the image's entrypoint binary only.
-*   Shell-script entrypoints. If `ENTRYPOINT[0]` is not an ELF (Linux) or Mach-O (macOS) matching the host, install fails with a clear error. Chainguard's "Dev variant" images use script entrypoints; consume the non-Dev variant instead.
-*   Windows hosts.
-*   Dependency resolution between packages.
+1. **Linux-first developers** who live in registries already and want
+   verified tools without Docker wrappers around every command.
+2. **Teams on GHCR** who publish internal tooling as images and want
+   distribution with identity verification — their registry becomes their
+   package repository, unchanged.
+3. **Dockerfile/CI builds** that want `dz install tool && dz lock` to make
+   toolchains reproducible in pipelines.
+4. **Image-based-OS users** (bootc/Flatfox-style hosts) where the host IS a
+   registry artifact and layer-native tool installation is natural.
 
-## 4. Architecture
+**What we are not:** not docker (we don't run containers at use time for
+native packages), not brew/apt (we install publisher images, not distro
+closures — OS-closure management is bootc's job), not mise itself (mise
+manages versioned upstream binaries; dz manages OCI-native packages with
+verification). We are never an OS package manager: our unit is the image,
+not the dependency closure.
 
-```
-                     +------------------+
-                     |   dropzone CLI   |  add-registry / list-registries
-                     |                  |  search / tags
-                     |                  |  install / list / update / remove
-                     +--------+---------+
-                              |
-              +---------------+----------------+
-              |               |                |
-              v               v                v
-   +--------------------+ +---------------+ +--------------+
-   | Registry Manager   | | Cosign        | | Host         |
-   | - configured list  | | Verifier      | | Integrator   |
-   | - per-registry     | | - sig policy  | | - PATH setup |
-   |   cosign policy    | | - attestation | | - symlinks   |
-   | - catalog / tags   | |   fetch       | | - conflicts  |
-   | - pull             | +-------+-------+ +------+-------+
-   +---------+----------+         |                ^
-             |                    |                |
-             v                    v                |
-   +--------------------------------------+        |
-   | Shim Builder                         |--------+
-   |  - unpack full image rootfs          |
-   |  - validate entrypoint (ELF/Mach-O)  |
-   |  - write POSIX wrapper script        |
-   |  - no binary rewriting               |
-   +--------------------------------------+
-                              |
-                              v
-                     +------------------+
-                     | Local Store      |
-                     | ~/.dropzone/     |
-                     |  packages/<n>/   |
-                     |  bin/ (symlinks) |
-                     |  cache/          |
-                     |  config/         |
-                     +------------------+
-```
+## 3. Pillars (non-negotiable)
 
-### 4.1. Registry Manager (`internal/registry/`)
+1. **No solver.** A reference names one source and one tag/digest. When two
+   registries offer the same basename, the user's config decides (explicit
+   default pointer, explicit `registry/name` syntax) — never an algorithm.
+   Rejected: apt-style pin priorities, conda channel priorities, podman-style
+   first-match short-name resolution for installs (list-order-dependent
+   installs read as ambiguity).
+2. **No package scripts.** We never execute publisher code. No install
+   hooks, no postinstall, no `setup.sh` from images. The unpacker is the
+   only surface that touches image bytes (hardened: symlink-escape
+   rejection, lexical resolution — see #2/#3 regressions).
+3. **Fail-closed verification.** Signature verification against a per-source
+   policy is the default. Unsigned installs require explicit
+   `--allow-unsigned` and are recorded. Policy-pinned sources hard-fail even
+   with `AlwaysAllowUnsigned` config.
+4. **User-controlled pins.** Floating tags and hard digest pins are both
+   first-class. Drift detection reports; it never silently mutates. `dz
+   update` acts only when invoked.
+5. **Declarative state.** `dz.yaml` (desired, hand-editable, shareable) +
+   `dz.lock.yaml` (resolved, generated, host-local). The imperative CLI
+   writes these files; there is no separate hidden state of record for
+   manifest-managed packages.
+6. **No daemon.** dz is a static binary that talks `/v2/` and exits. No
+   background service, no watcher, no agent.
+7. **One materializer.** v1 ships exactly one materializer (binary
+   unpack-to-rootfs + wrapper). The seam exists (§6) but stays
+   single-implementation until a second materializer's real requirements
+   exist (rule-of-two — operator guardrail). No generic machinery.
 
-Owns the list of configured registries. Talks the OCI distribution `/v2/` API directly via `google/go-containerregistry` as a Go library (no subprocess shell-outs to `docker` or `crane`). Exposes:
+## 4. Model: desired vs resolved state
 
-*   `Catalog(registry)`, list repositories, via `/v2/_catalog`. Best-effort: registries that disable the endpoint return a typed "catalog unavailable" error that surfaces cleanly in the CLI.
-*   `Tags(registry, image)`, list tags via `/v2/<name>/tags/list`. Widely supported even when catalog is not.
-*   `Resolve(ref)`, resolve a reference (short name or fully qualified) to a registry + image + tag + digest.
-*   `Pull(ref, stagingDir)`, fetch the manifest, resolve the host-compatible entry from the manifest list, pull and flatten layers into a staging directory. Also returns the image config so the caller can read `Entrypoint`.
+Two adjacent files, both written by the CLI:
 
-Authentication uses the user's existing `~/.docker/config.json` and Docker credential helpers, `go-containerregistry` handles this natively.
-
-Catalog and tag responses cache under `~/.dropzone/cache/<registry-name>/` with a short TTL. `dz update` forces a refresh.
-
-### 4.2. Cosign Verifier (`internal/cosign/`)
-
-Runs Sigstore verification against the policy attached to the source registry. Pre-seeded Chainguard policy pins:
-
-*   `certificate_oidc_issuer: https://token.actions.githubusercontent.com`
-*   `certificate_identity_regex: https://github.com/chainguard-images/images/.*`
-
-User-added registries either declare a policy at `add` time (raw fields or a `--template`) or require `--allow-unsigned` per install.
-
-Uses `github.com/sigstore/sigstore-go` as a Go library. No external `cosign` binary, no subprocess calls. This keeps dropzone a single static Go binary with no runtime dependencies.
-
-Attestation surfacing: after signature verification, fetch SBOM + SLSA provenance + vulnerability-scan attestations via the same library path (the Sigstore bundle format carries attestations alongside signatures) and summarize them in the install output.
-
-### 4.3. Shim Builder (`internal/shim/`)
-
-Given the staging filesystem from the registry pull and the entrypoint path from the image config:
-
-1.  Confirm `ENTRYPOINT[0]` exists in the rootfs and is an ELF (Linux hosts) or Mach-O (macOS hosts) matching the host CPU arch. Reject shell-script entrypoints, empty entrypoints, and binaries for the wrong OS/arch with a clear error.
-2.  Move (or copy) the entire staged rootfs into `~/.dropzone/packages/<name>/<digest>/rootfs/`. No closure walk, no ELF/Mach-O rewriting, no selective copy. The whole image filesystem is preserved so any runtime dep the binary reaches for, plugins, locale data, CA bundles, NSS modules bundled in the image, is present.
-3.  Detect the dynamic loader inside the rootfs (best-effort, from a list of well-known paths: `/lib64/ld-linux-x86-64.so.2`, `/lib/ld-linux-aarch64.so.1`, `/lib/ld-musl-x86_64.so.1`, etc. on Linux; on macOS the loader is always the system's `dyld`, so there's nothing to bundle).
-4.  Generate a POSIX wrapper script at `~/.dropzone/bin/<name>` pointing at `~/.dropzone/packages/<name>/current/rootfs/<entrypoint>`. The wrapper sets library-search env vars to the bundled rootfs's `lib` directories and invokes the bundled loader directly (Linux) or relies on the system loader with a modified search path (macOS).
-
-Linux wrapper template (dynamically linked ELF):
-
-```sh
-#!/bin/sh
-PKG="$HOME/.dropzone/packages/<name>/current"
-ROOT="$PKG/rootfs"
-exec "$ROOT/<loader>" --library-path "$ROOT/usr/lib:$ROOT/lib:$ROOT/usr/local/lib" "$ROOT/<entrypoint>" "$@"
-```
-
-Linux wrapper template (statically linked, no loader detected):
-
-```sh
-#!/bin/sh
-exec "$HOME/.dropzone/packages/<name>/current/rootfs/<entrypoint>" "$@"
-```
-
-macOS wrapper template:
-
-```sh
-#!/bin/sh
-PKG="$HOME/.dropzone/packages/<name>/current"
-ROOT="$PKG/rootfs"
-DYLD_FALLBACK_LIBRARY_PATH="$ROOT/usr/lib:$ROOT/lib:$DYLD_FALLBACK_LIBRARY_PATH" \
-    exec "$ROOT/<entrypoint>" "$@"
-```
-
-Pointing at `current` (a symlink to the active digest directory) means updates don't need to touch the wrapper, flipping `current` is enough.
-
-If `ENTRYPOINT` has baked arguments (e.g., `["/usr/bin/tool", "--flag"]`), they're preserved verbatim before `"$@"`.
-
-Known limitations, documented, accepted, not worked around in MVP:
-
-*   The binary still runs against the *host's* `/etc` (resolv.conf, passwd, nsswitch), `/proc`, `/sys`, `/dev`, `/tmp`. No chroot, no namespaces, that would reintroduce a container runtime at use time.
-*   Paths hard-coded into the binary as absolute (e.g., `/etc/ssl/certs/ca-certificates.crt`) resolve against the host, not the rootfs. For TLS-sensitive tools, users can set `SSL_CERT_FILE` via shell wrapper or we add per-package env hints post-MVP.
-*   macOS System Integrity Protection strips `DYLD_*` env vars in some contexts (system binaries launching children). For our case, user-installed binaries in `$HOME`, SIP does not strip, so the wrapper works.
-
-### 4.4. Host Integrator (`internal/hostintegration/`)
-
-Owns the dropzone-managed parts of the user environment: the bin directory and (only when explicitly requested) the shell rc file.
-
-*   `SetupDropzoneBinPath` creates `~/.dropzone/bin` if missing and prints PATH advice when the directory is not on `$PATH`. It never edits shell rc files. That is reserved for the explicit `dz path setup` command.
-*   `InstallWrapper` writes the POSIX wrapper script generated by `internal/shim` into `~/.dropzone/bin/<name>` with mode 0755. A marker comment identifies the file as ours; subsequent `RemoveWrapper` and overwrite checks key off that marker so a user-written script at the same path is never touched.
-*   `RemoveWrapper` deletes the wrapper if and only if the marker is present. Files that are not dropzone wrappers are left in place.
-*   `SetupShellRC` and `UnsetShellRC` add or remove a clearly delimited block in `~/.zshrc` (zsh) or `~/.bash_profile` / `~/.bashrc` (bash, with `~/.bash_profile` preferred on macOS). Idempotent: the block is keyed by a marker so re-running is a no-op when present. `dz path` exposes the status.
-
-### 4.5. Local Store (`internal/localstore/`)
-
-`~/.dropzone/` layout:
-
-```
-~/.dropzone/
-├── bin/                     # wrapper scripts (one per installed package)
-├── packages/
-│   └── <name>/
-│       ├── current          # symlink → active digest dir
-│       └── <digest>/
-│           ├── rootfs/      # full unpacked image filesystem
-│           └── metadata.json
-├── cache/
-│   └── <registry>/          # catalog + tags cache
-└── config/
-    └── config.yaml
-```
-
-Package metadata records:
-
-*   Source registry name.
-*   Image reference and tag the user asked for.
-*   Resolved digest at install time (required for `dz update` to detect rebuilds).
-*   Install timestamp.
-*   Signature verification status at install time.
-
-### 4.6. Configuration
-
-`~/.dropzone/config/config.yaml`:
+**`dz.yaml` — desired state** (hand-editable, git-shareable,
+platform-agnostic):
 
 ```yaml
-default_registry: chainguard
-registries:
-  - name: chainguard
-    url: docker.io/chainguard
-    cosign_policy:
-      issuer: https://token.actions.githubusercontent.com
-      identity_regex: https://github.com/chainguard-images/images/.*
-  - name: mycorp
-    url: registry.mycorp.example/signed
-    cosign_policy:
-      issuer: https://accounts.google.com
-      identity_regex: .*@mycorp.example
+schema_version: 1
+packages:
+  jq:                       # key = wrapper name (PATH name); uniqueness enforced
+    type: binary            # default; materializer seam reserved (only binary in v1)
+    source: chainguard/jq
+    tag: latest             # floating…  OR  digest: sha256:… (hard pin; mutually exclusive)
+    require_signed: true    # default; recorded audit trail
+  tool:
+    source: ghcr:myorg/tool
+    tag: v1.2.3
+    as: tool                # alias when source basename ≠ key (explicit, never auto-derived)
 ```
 
-No credential fields. Registry auth is delegated to Docker credential helpers.
+**`dz.lock.yaml` — resolved state** (generated, host-local):
+
+```yaml
+entries:
+  jq:
+    index_digest: sha256:6ff4…   # what the tag resolved to; what was verified
+    child_digest: sha256:13d0…   # platform-specific — why the lock is host-local
+    platform: linux/arm64
+    verified_by: chainguard
+    installed_at: 2026-11-28T19:00:00Z
+```
+
+Normative schema and store rules (#14): strict `KnownFields` parsing (unknown
+fields error — schema drift is loud), duplicate package keys error, exact-one
+of tag/digest, `schema_version` gate (reject >1), atomic writes (tmp +
+rename), round-trip stability (Load→Save produces stable, minimal diffs —
+hand edits to unrelated entries are never rewritten).
+
+**Digest identity (binding decision):** the tag-resolved **index digest is
+the canonical identity** everywhere — list, lock, update comparison, policy
+audit. The platform-child digest is recorded alongside (lock/metadata) and
+used as a bundle-fetch fallback (Chainguard's per-platform signing). A
+same-tag rebuild is drift, not identity.
+
+### 4.1. The reconciler
+
+`dz sync` (and every flow that converges state) runs the **blessed order**:
+
+1. **Resolve** every manifest entry → concrete registry/image/tag/digest.
+2. **Verify** everything that will be installed or updated (verify-before-
+   pull: manifest+bundle verification precedes any blob fetch).
+3. **Materialize adds** (new packages).
+4. **Materialize changes** (drifted floating tags, tag rebuilds).
+5. **Remove orphans** (in lock/store but not in the manifest) — last, so a
+   mid-flight failure never deletes before it creates; removals honor the
+   installed-packages guard (#4 semantics).
+6. **Write the lock** only after all steps succeed. Failure ⇒ no partial
+   lock: the next sync re-derives everything.
+
+`dz status` = steps 1 only, rendered as a diff (up-to-date / rebuild /
+newer-tag / missing / orphaned / pinned). `dz update` = sync restricted to
+installed packages. **Update-as-diff:** updating is re-resolving the
+manifest against the live registry and applying the delta; there is no
+separate update algorithm.
 
 ## 5. Commands
 
-### 5.1. Registry management
+The user-facing surface (imperative verbs write the same files):
 
-*   `dz add registry <name> <url> [--template github|gitlab] [--identity-issuer <url>] [--identity-regex <regex>]`, register a new registry. Pre-seeded on first run with a `chainguard` entry.
-*   `dz list registries`, tabular output of configured registries and their policies.
-*   `dz remove registry <name>`, unregister.
+| Command | Behavior |
+| --- | --- |
+| `dz use <pkg>[@tag]` | mise-style: install-if-missing + write `dz.yaml` (+lock). In a project dir, project manifest; `--global` → user manifest. Idempotent. |
+| `dz sync` | reconcile store to `dz.yaml` (blessed order, §4.1) |
+| `dz status` | diff report only — no mutation |
+| `dz update [<pkg>]` | re-resolve floating tags; apply delta; rewrite lock |
+| `dz rollback <pkg>` | flip `current` to a retained prior digest dir |
+| `dz install <ref>` | imperative install (writes manifest+lock when in a project context; standalone otherwise) |
+| `dz list` | installed packages: name, tag, index digest, source, signed, transport (§7) |
+| `dz search [term]` | federated sweep of enabled registries, grouped by source, failures isolated (#48) |
+| `dz registry …` | add/list/remove/enable/disable/move/repos (#46/#47) |
+| `dz lock` / `dz import` | lock now without install-changes; adopt existing installs into a manifest |
 
-### 5.2. Discovery
+**Ergonomics law (parity invariant):** every command, flag, output field,
+and file format behaves identically on Linux and macOS. Divergence is
+confined to platform-child resolution, the wrapper template, and loader
+detection — never to surface or semantics.
 
-*   `dz search [<term>] [--registry <name>]`, list repositories in a registry via `/v2/_catalog`. Gracefully prints "catalog unavailable" when the registry disables the endpoint.
-*   `dz tags <image> [--registry <name>]`, list tags for a specific image.
+## 6. Architecture
 
-### 5.3. Lifecycle
+```
+reference ──► RESOLVE ──► VERIFY ──► MATERIALIZE ──► store + bin/
+              (§4.1)     (§9)      (materializer seam)
+```
 
-*   `dz install <ref> [--allow-unsigned]`, pull, verify, shim, link. `<ref>` may be a short name (expanded against `default_registry`) or fully qualified.
-*   `dz list`, installed packages with their source registry and current tag/digest.
-*   `dz update [<name>]`, for each installed package, query the source registry's tag list, compare installed digest to current digest for the installed tag, and prompt for re-install if the digest has moved (same-tag rebuilds) or offer upgrade to a newer tag.
-*   `dz remove <name>`, unshim and delete.
-*   `dz version`, print the dropzone binary version.
+- **Resolve:** registry manager walks `/v2/` directly
+  (go-containerregistry as a library; no docker/crane subprocesses). Catalog
+  cache with TTL; tags list; manifest resolution returns index + child
+  digests.
+- **Verify:** sigstore-go in-process; policy per source; bundle fetch falls
+  back index→child digest; attestations surfaced at install.
+- **Materialize (the seam):** one interface, one v1 implementation:
+  `binary` — unpack full rootfs to `~/.dropzone/packages/<name>/<digest>/`,
+  validate the entrypoint (ELF/Mach-O matching host; shell scripts
+  rejected), write the POSIX wrapper (bundled-loader invocation on Linux,
+  DYLD path on macOS). The seam is reserved for future materializer types
+  (e.g. the apple-container transport, §7) — added only when a second real
+  type exists, never speculatively.
+- **Local store:** `~/.dropzone/{bin,packages/<name>/<digest>/rootfs+metadata.json,cache,config,tmp}`.
+  Staging happens under the store (`tmp/install-*`) so the final rename is
+  same-filesystem atomic. Retention: current + one prior digest by default
+  (rollback window).
 
-## 6. Install flow
+## 7. Platforms & execution transport
 
-1.  Parse `<ref>`; resolve against `default_registry` if short.
-2.  Registry Manager fetches the manifest list and selects the entry matching the host OS + arch (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`). No matching entry → abort with a clear error.
-3.  Fetch the image config; it must have a non-empty `Entrypoint`.
-4.  Sigstore Verifier runs against the registry's policy. If signature verification fails and `--allow-unsigned` was not passed, abort with a clear error.
-5.  Registry Manager flattens layers into a staging directory.
-6.  Shim Builder confirms `Entrypoint[0]` is an ELF or Mach-O for the host, moves the staged rootfs into the package directory, and writes the wrapper script at `~/.dropzone/bin/<name>`.
-7.  Local Store records metadata including the resolved digest.
-8.  Host Integrator flips `~/.dropzone/packages/<name>/current` to the new digest directory.
-9.  Install prints a summary: signer identity, attestations available, CVE-scan summary if present.
+- **Linux is first-class.** Native install, native execution, the reference
+  platform for behavior.
+- **darwin parity invariant** (§5): same surface, same files, same output.
+  Images shipping `darwin/*` entries install and run natively on macOS — no
+  runtime involved. This is how the seed fixture works on the operator's
+  Mac.
+- **Linux-only images on macOS** are not natively installable — dz reports
+  the honest platform error. Two sanctioned transports exist for that gap,
+  in strict preference order:
+  1. **Ask the publisher for darwin entries** (the default answer; the seed
+     does this).
+  2. **apple-container transport (opt-in, ACCEPTED 2026-11-29 —** see
+     docs/design/apple-container-execution.md**):** Apple's first-party
+     `container` runtime (macOS 26+, Apple Silicon) may execute verified
+     linux-only images, lane A per-call for stateless CLIs, lane B
+     long-lived for servers (EXPOSE-driven 1:1 same-port mapping,
+     fail-if-taken, no remapping; foreground dev lifecycle, `--detach`).
+     Digest-pinned after dz verifies; darwin-entry images never route
+     through it; never a hard dependency.
+  3. **Rejected:** docker/podman passthrough (PR #54) — third-party daemon
+     dependency, wrapper bloat, different product. The Apple variant is
+     distinct enough ONLY because it is first-party, version-gated, and
+     spike-measured; if that stops holding, the acceptance expires.
 
-## 7. Update flow
+## 8. Registries
 
-For each installed package (or the named one):
+- **OCI-only.** No GitHub Releases, no S3, no vendor APIs. GHCR is the
+  flagship (anonymous pulls, index-digest signing, referrers support);
+  any spec-compliant registry works (Gitea verified live).
+- **Order-as-precedence** (podman's steal): registry list order is the
+  sweep/display order. `priority` exists as an implementation detail
+  (100+insertion-index, stable on removal); the UX is `dz registry move`.
+- **enable/disable** is a soft state: disabled = excluded from sweeps
+  (search/status/sync), still visible in list, explicitly installable.
+- **Federated search:** sweep enabled registries in sweep order, group by
+  source, mark installed, isolate per-source failures (#48). One dead
+  registry never hides the others.
+- **Short names** resolve via `default_registry` (explicit pointer) — never
+  list-order first-match. Qualified refs (`registry/name` by config-name,
+  `host/name[/path]` by URL) are unambiguous.
+- **Catalog discovery is best-effort:** registries may disable `_catalog`
+  or auth-gate it; both surface as typed, actionable errors (dz tags hint,
+  dz login hint).
+- **chainguard seed stays** (documented, chainctl-login path), **dz-smoke
+  fixture is the default seed**: this repo's own signed image proves the
+  full pipeline with zero third-party dependencies.
 
-1.  Look up source registry + image + installed tag + installed digest from metadata.
-2.  Hit `/v2/<name>/tags/list` for the registry. If the installed tag is a floating tag (e.g., `latest`, `3.7`), also resolve that tag's current digest.
-3.  Report two kinds of update:
-    *   **Same tag, new digest**, a CVE-patch rebuild. Prompt to re-install to pick up the patch.
-    *   **New tag**, a newer version available. Prompt to move.
-4.  On confirmation, re-run the install flow, then clean up the old package directory.
+## 9. Security model
 
-This is the feature that makes the registry feel like a real registry, installed packages track upstream rebuilds, not just new version numbers.
+- **Signature = provenance, not behavior.** Verification answers "who
+  signed this digest"; it makes no claim about image content quality.
+  Attestations (SBOM, SLSA, vuln-scan) are surfaced, not judged.
+- **Policy pinning:** each source may pin an OIDC issuer + identity regex.
+  Policy-pinned installs fail hard on verification failure — no override
+  flag exists for this case.
+- **`--allow-unsigned` / `require_signed: false` are recorded** in metadata
+  and the lock (`verified_by` empty ⇒ unsigned install). Audit trail by
+  construction.
+- **Unpacker is the residual attack surface:** extraction is hardened
+  (lexical symlink-map resolution, traversal rejection, no
+  publisher-executed code anywhere in the pipeline).
+- **Verify-before-pull:** signature verification of manifest+bundle happens
+  before any layer bytes are fetched. The provenance chain (verified digest
+  ⇒ exact bytes materialized) survives every transport, including the
+  apple-container lane (dz verifies the index digest; the runtime pulls
+  exactly that digest).
 
-## 8. Security model
+## 10. Roadmap
 
-Trust flows from a registry's cosign policy. Verification is keyless / Sigstore-based. A verified signature says: "an identity matching the registry's configured policy signed this specific image digest." For the Chainguard default, that identity is the `chainguard-images/images` repository's GitHub Actions runner, so a verified signature is evidence the image came out of Chainguard's build pipeline. Whether that pipeline produced an image with any particular property (minimal, CVE-patched, reproducible) is not something dropzone evaluates; it's something the user infers by trusting that signing identity.
+Milestones (tracking issue #26 holds execution order and PR policy):
 
-Attestations layered on top of signatures, SBOM, SLSA provenance, vulnerability scan, are surfaced to the user but not themselves gating. The gating decision is "is this signature valid under the registry's policy?"
+- **v0.2.0 — Correctness & Hardening:** ✅ released (digest identity,
+  extraction hardening, verify-before-pull, registry noun group, fixture
+  CA/platform fixes).
+- **v0.3.0 — Declarative Core:** registry UX (#46–#48 ✅), `dz.yaml` +
+  `dz.lock.yaml` (#14), reconciler (#15), `dz use`/`sync`/`update`/`status`/
+  `rollback`/`import` (#16–#21), DESIGN v2 (this document, #22).
+- **v0.4.0 — Parity & Project Scopes:** apple-container backend (#56–#58),
+  project-local manifests (#24), parity goldens (#25).
 
-`--allow-unsigned` bypasses verification entirely and is logged in the package metadata as `signature_verified: false`. `dz list` surfaces unsigned installs distinctly.
-
-Known non-coverage, called out explicitly so we don't pretend otherwise:
-
-*   The binary runs against the host's `/etc/resolv.conf`, `/etc/ssl/certs`, `/etc/passwd`, `/proc`, `/sys`, `/dev`, `/tmp`. We unpack the container's rootfs and point library-search env vars at it, but we do not chroot or namespace-isolate. A container's binary running on the host's system configuration is the intended boundary.
-*   Absolute paths baked into binaries (CA bundles, timezone data, locale) resolve against the host, not the bundled rootfs. Tools that hard-code these may misbehave.
-*   A compromised cosign policy (wrong identity regex) defeats the trust story. Operators of user-added registries need to understand what they're pinning.
-
-## 9. Future work
-
-The shipped feature set covers v0.1 end to end. Items that are deferred (with rationale) live in `BACKBURNER.md`. The headline ones:
-
-*   **`dz publish`**: a build, sign, and push flow for users who want to ship their own signed images through dropzone.
-*   **Multiple binaries per image**: honor `CMD` or additional image labels to expose more than one binary per image.
-*   **Attestation-based install policies**: a way to refuse images with open critical CVEs per the attached vuln scan, and similar gating rules. Requires a small policy language.
-*   **Per-attestation cryptographic verification**: today we surface the in-toto statement contents but trust derives from the image-level signature; verifying each DSSE envelope independently is a future enhancement.
-*   **Non-keyless signers**: support signing keys in addition to identity-based verification.
-*   **Semver-aware tag ordering** for `dz update`: the lexicographic ordering plus floating-tag exclusion is good enough for most cases but a real semver comparator would handle pre-release suffixes correctly.
-*   **Layer deduplication across packages**: a content-addressed layer store with hard links would cut disk usage on hosts with many installs.
-*   **Auto env-var hints** when the bundled rootfs contains a recognizable CA bundle, timezone database, or locale data.
-*   **Windows hosts.**
-*   **Dependency resolution between packages.**
+Gates: milestone tags ship only after their named operator-test issues
+close.
