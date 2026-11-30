@@ -30,7 +30,7 @@ jobs:
           - os: ubuntu-latest
             happy_path: "true"
           - os: macos-latest
-            happy_path: "false"
+            happy_path: "true"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -105,28 +105,34 @@ jobs:
           test ! -e "$HOME/.dropzone/bin/dz-smoke"
           ./dz doctor
 
-      # ----- macOS: the honest platform-error path -----
+      # macOS parity: the seed installs and RUNS natively (darwin
+      # entries are in the index). Then the linux-only tag asserts the
+      # honest platform-error path still works.
+      - name: macOS installs the seed natively
+        if: matrix.os == 'macos-latest'
+        run: |
+          ./dz install dz-smoke 2>&1 | tee install-macos.log
+          grep -q "Installed dz-smoke" install-macos.log
+          grep -q "Signed by:" install-macos.log
+          dz-smoke version | grep -q dropzone
+          ./dz remove dz-smoke
+
       - name: Linux-only image fails with a platform error
-        if: matrix.happy_path == 'false'
+        if: matrix.os == 'macos-latest'
         run: |
           set +e
-          out=$(./dz install dz-smoke 2>&1)
+          out=$(./dz install ghcr.io/${{ github.repository_owner }}/dz-smoke:linux-only 2>&1)
           code=$?
           set -e
           echo "$out"
-          echo "exit=$code"
           if [ "$code" -eq 0 ]; then
-            echo "::error::dz-smoke installed on darwin — platform gate broke"
+            echo "::error::linux-only image installed on darwin — platform gate broke"
             exit 1
           fi
           case "$out" in
             *"no matching platform"*) echo "OK: honest platform error";;
             *) echo "::error::unexpected failure (want ErrNoMatchingPlatform): $out"; exit 1;;
           esac
-
-      - name: Doctor is clean (macOS)
-        if: matrix.happy_path == 'false'
-        run: ./dz doctor
 
       - name: Upload smoke artifacts
         if: always()
