@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
 	"github.com/uhryniuk/dropzone/internal/util"
@@ -51,10 +52,34 @@ type CosignPolicy struct {
 }
 
 // RegistryConfig is the persisted form of a configured registry.
+//
+// Enabled/Priority are *bool/*int so that absence (pre-#47 configs, or
+// hand-written yaml) means the documented default rather than the zero
+// value: Enabled nil = enabled, Priority nil = defaulted to 100+index by
+// NormalizePriorities at load. Design: docs/design/registry-and-discovery.md §3.
 type RegistryConfig struct {
 	Name         string        `yaml:"name"`
 	URL          string        `yaml:"url"`
 	CosignPolicy *CosignPolicy `yaml:"cosign_policy,omitempty"`
+	Enabled      *bool         `yaml:"enabled,omitempty"`
+	Priority     *int          `yaml:"priority,omitempty"`
+}
+
+// IsEnabled reports whether this registry participates in sweeps (search,
+// status, sync). Nil (absent from yaml) means enabled. Disabling is a soft
+// state: explicit installs against a disabled registry still work (§3).
+func (r *RegistryConfig) IsEnabled() bool {
+	return r.Enabled == nil || *r.Enabled
+}
+
+// PriorityOrDefault returns the effective sweep priority. Callers should
+// prefer a normalized config (NormalizePriorities) where Priority is always
+// set; this covers raw reads.
+func (r *RegistryConfig) PriorityOrDefault(idx int) int {
+	if r.Priority != nil {
+		return *r.Priority
+	}
+	return 100 + idx
 }
 
 // Config is the global dropzone configuration.
@@ -134,6 +159,8 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 
+	cfg.NormalizePriorities()
+
 	if defaults, err := DefaultConfig(); err == nil {
 		if cfg.LocalStorePath == "" {
 			cfg.LocalStorePath = defaults.LocalStorePath
@@ -175,6 +202,36 @@ func (c *Config) Save(path string) error {
 }
 
 // FindRegistry returns the registry entry with the given name, or false.
+// NormalizePriorities assigns default sweep priorities (100 + insertion
+// index) to every entry without an explicit one. Called at load so that
+// pre-#47 configs and hand-written yaml get the documented defaults; the
+// slice order remains the tie-break, so removing an entry never renumbers
+// the others (§3: "stable on removal").
+func (c *Config) NormalizePriorities() {
+	for i := range c.Registries {
+		if c.Registries[i].Priority == nil {
+			p := 100 + i
+			c.Registries[i].Priority = &p
+		}
+	}
+}
+
+// SweepOrder returns enabled registries sorted by priority, keeping slice
+// order as a stable tie-break. Disabled entries are excluded — sweeps
+// (search, status, sync) iterate this; explicit installs bypass it.
+func (c *Config) SweepOrder() []RegistryConfig {
+	ordered := make([]RegistryConfig, 0, len(c.Registries))
+	for _, r := range c.Registries {
+		if r.IsEnabled() {
+			ordered = append(ordered, r)
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].PriorityOrDefault(i) < ordered[j].PriorityOrDefault(j)
+	})
+	return ordered
+}
+
 func (c *Config) FindRegistry(name string) (*RegistryConfig, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
