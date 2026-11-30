@@ -14,5 +14,7 @@ linters:
       # other means. Everything else must check.
       - path: internal/app/commands.go
         text: "Error return value of `fmt.(Fprint|Fprintln|Fprintf)` is not checked"
+      - path: internal/app/declarative.go
+        text: "Error return value of `fmt.(Fprint|Fprintln|Fprintf)` is not checked"
       - path: internal/app/cli_update_test.go
         text: "Error return value"
