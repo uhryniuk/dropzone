@@ -1,0 +1,146 @@
+[
+  {
+    "Ref": "jq",
+    "Registry": "dz-smoke",
+    "URL": "ghcr.io/uhryniuk",
+    "Image": "jq",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "jq:1.7",
+    "Registry": "dz-smoke",
+    "URL": "ghcr.io/uhryniuk",
+    "Image": "jq",
+    "Tag": "1.7",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "jq:latest",
+    "Registry": "dz-smoke",
+    "URL": "ghcr.io/uhryniuk",
+    "Image": "jq",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "chainguard/jq",
+    "Registry": "chainguard",
+    "URL": "docker.io/chainguard",
+    "Image": "jq",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "chainguard/jq:1.7",
+    "Registry": "chainguard",
+    "URL": "docker.io/chainguard",
+    "Image": "jq",
+    "Tag": "1.7",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "greata/tool",
+    "Registry": "greata",
+    "URL": "git.greatape.dev/dilly",
+    "Image": "tool",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "greata/tool:v2",
+    "Registry": "greata",
+    "URL": "git.greatape.dev/dilly",
+    "Image": "tool",
+    "Tag": "v2",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "ghcr.io/org/img",
+    "Registry": "ghcr.io",
+    "URL": "ghcr.io",
+    "Image": "org/img",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "ghcr.io/org/img:v1.2.3",
+    "Registry": "ghcr.io",
+    "URL": "ghcr.io",
+    "Image": "org/img",
+    "Tag": "v1.2.3",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "git.greatape.dev/dilly/hello-dz",
+    "Registry": "git.greatape.dev",
+    "URL": "git.greatape.dev",
+    "Image": "dilly/hello-dz",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "localhost:5000/x",
+    "Registry": "localhost:5000",
+    "URL": "localhost:5000",
+    "Image": "x",
+    "Tag": "latest",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "localhost:5000/x:tag",
+    "Registry": "localhost:5000",
+    "URL": "localhost:5000",
+    "Image": "x",
+    "Tag": "tag",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "registry.example/deep/path/img:9.9",
+    "Registry": "registry.example",
+    "URL": "registry.example",
+    "Image": "deep/path/img",
+    "Tag": "9.9",
+    "Digest": "",
+    "Err": ""
+  },
+  {
+    "Ref": "jq@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Registry": "dz-smoke",
+    "URL": "ghcr.io/uhryniuk",
+    "Image": "jq",
+    "Tag": "",
+    "Digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Err": ""
+  },
+  {
+    "Ref": "chainguard/jq@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "Registry": "chainguard",
+    "URL": "docker.io/chainguard",
+    "Image": "jq",
+    "Tag": "",
+    "Digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "Err": ""
+  },
+  {
+    "Ref": "ghcr.io/org/img@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "Registry": "ghcr.io",
+    "URL": "ghcr.io",
+    "Image": "org/img",
+    "Tag": "",
+    "Digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "Err": ""
+  }
+]
