@@ -188,7 +188,9 @@ Everything `dz install` puts at `/root/.dropzone/bin` is on `PATH`; the shimmed 
 | **Linux** | ✅ first-class | ✅ first-class |
 | **macOS** | ✅ | ✅ |
 
-Behavior is identical on both platforms; only wrapper internals differ. One ecosystem reality: the image must ship a manifest entry for your platform, and most public catalogs are Linux-only — on macOS you either install `darwin/*`-capable images or get a clear platform error, which is the honest answer.
+Behavior is identical on both platforms; only wrapper internals differ (Linux uses the image's own dynamic loader; macOS uses system dyld). Linux is the priority target — Docker builds and CI lead there.
+
+**The darwin-container reality, stated plainly:** the container ecosystem builds for Linux exclusively — containers are a Linux runtime artifact, and no darwin container runtime exists anywhere, so effectively no public images ship `darwin/*` entries. Dropzone doesn't need a runtime (it unpacks and runs the binary natively), so it consumes darwin entries happily — the seed fixture ships them — and org registries can publish darwin variants of internal tools for mixed Mac/Linux fleets. Public catalogs: expect the clear platform error.
 
 ## Roadmap
 
