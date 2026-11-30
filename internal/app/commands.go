@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/uhryniuk/dropzone/internal/config"
 	"github.com/uhryniuk/dropzone/internal/cosign"
 	"github.com/uhryniuk/dropzone/internal/hostintegration"
 	"github.com/uhryniuk/dropzone/internal/localstore"
@@ -684,66 +685,132 @@ func (a *App) newSearchCommand() *cobra.Command {
 	var registryName string
 	cmd := &cobra.Command{
 		Use:   "search [<term>] [--registry <name>]",
-		Short: "List images available in a registry",
-		Long: `List repositories advertised by a registry's /v2/_catalog endpoint.
-Many registries (Docker Hub, GHCR) disable the catalog endpoint; in
-those cases search will fail cleanly and you can use 'dz tags <image>'
-for a known image instead.`,
+		Short: "Search package sources (federated across enabled registries)",
+		Long: `Search the catalogs of every enabled registry, in sweep order,
+grouped by source. Per-registry failures are isolated in the group
+header — one unreachable source never hides the others.
+
+Many registries (Docker Hub, GHCR) disable the /v2/_catalog endpoint;
+those groups report it cleanly and you can use 'dz tags <image>' for a
+known image instead. Pass --registry to target one source explicitly
+(works even on a disabled registry — an explicit pointer is not a sweep).`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			term := ""
 			if len(args) == 1 {
 				term = args[0]
 			}
-			if registryName == "" {
-				registryName = a.Config.DefaultRegistry
-			}
-			names, err := a.RegistryManager.Catalog(cmd.Context(), registryName, false)
-			if err != nil {
-				if errors.Is(err, registry.ErrCatalogAuth) {
-					fmt.Fprintf(cmd.OutOrStdout(),
-						"Registry %q requires authentication to list its catalog.\nRun: dz login %s\n",
-						registryName, func() string {
-							if reg, err := a.RegistryManager.Get(registryName); err == nil && reg.URL != "" {
-								host := reg.URL
-								if i := strings.Index(host, "/"); i >= 0 {
-									host = host[:i]
-								}
-								return host
-							}
-							return registryName
-						}())
-					return nil
-				}
-				if errors.Is(err, registry.ErrCatalogUnavailable) {
-					fmt.Fprintf(cmd.OutOrStdout(),
-						"Registry %q does not expose /v2/_catalog. Use `dz tags <image>` to list tags for a specific image.\n",
-						registryName)
-					if registryName == a.Config.DefaultRegistry {
-						fmt.Fprintf(cmd.OutOrStdout(),
-							"tip: search targets the default registry (%s). Point --registry at a host that exposes a catalog, e.g.: dz search dilly/ --registry git.greatape.dev\n",
-							registryName)
-					}
-					return nil
-				}
-				return err
-			}
 			out := cmd.OutOrStdout()
-			matched := 0
-			for _, n := range names {
-				if term == "" || strings.Contains(n, term) {
-					fmt.Fprintln(out, n)
-					matched++
+
+			// Federated sweep (design §4): enabled registries in sweep
+			// order. --registry is an explicit pointer — single target,
+			// disabled registries included (same semantics as explicit
+			// installs).
+			var targets []config.RegistryConfig
+			if registryName != "" {
+				rc, ok := a.Config.FindRegistry(registryName)
+				if !ok {
+					return fmt.Errorf("registry not configured: %q", registryName)
+				}
+				targets = []config.RegistryConfig{*rc}
+			} else {
+				targets = a.Config.SweepOrder()
+				if len(targets) == 0 {
+					fmt.Fprintln(out, "No enabled registries to search (see: dz registry list).")
+					return nil
 				}
 			}
-			if term != "" && matched == 0 {
-				fmt.Fprintf(out, "No images matched %q in registry %q.\n", term, registryName)
+
+			installed := map[string]bool{} // "registry/image" and "registry/name"
+			if metas, err := a.PackageHandler.ListInstalled(); err == nil {
+				for _, m := range metas {
+					installed[m.Registry+"/"+m.Image] = true
+					installed[m.Registry+"/"+m.Name] = true
+				}
 			}
+
+			results := make([]searchResult, 0, len(targets))
+			for _, rc := range targets {
+				names, err := a.RegistryManager.Catalog(cmd.Context(), rc.Name, false)
+				results = append(results, searchResult{Registry: rc, Names: names, Err: err})
+			}
+			renderFederatedSearch(out, results, installed, term)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&registryName, "registry", "", "Registry to search (default: configured default_registry)")
+	cmd.Flags().StringVar(&registryName, "registry", "", "Search one registry explicitly (default: sweep all enabled)")
 	return cmd
+}
+
+// searchResult is one registry's federated-search contribution.
+type searchResult struct {
+	Registry config.RegistryConfig
+	Names    []string
+	Err      error
+}
+
+// renderFederatedSearch writes grouped, sweep-ordered search output:
+// one group per source, installed packages marked, failures isolated in
+// the group header (partial-safe — §4: one unreachable source never
+// hides the others).
+func renderFederatedSearch(out io.Writer, results []searchResult, installed map[string]bool, term string) {
+	total := 0
+	for _, res := range results {
+		header := res.Registry.URL
+		if header == "" {
+			header = res.Registry.Name
+		}
+		if res.Err != nil {
+			fmt.Fprintf(out, "%s (unavailable)\n", header)
+			switch {
+			case errors.Is(res.Err, registry.ErrCatalogAuth):
+				fmt.Fprintf(out, "  requires authentication to list its catalog — run: dz login %s\n", hostOf(header))
+			case errors.Is(res.Err, registry.ErrCatalogUnavailable):
+				fmt.Fprintf(out, "  does not expose /v2/_catalog — use 'dz tags <image>' for a specific image\n")
+			default:
+				fmt.Fprintf(out, "  error: %v\n", res.Err)
+			}
+			continue
+		}
+		matched := make([]string, 0, len(res.Names))
+		for _, n := range res.Names {
+			if term == "" || strings.Contains(n, term) {
+				matched = append(matched, n)
+			}
+		}
+		if len(matched) == 0 {
+			if term == "" {
+				fmt.Fprintf(out, "%s (no repositories)\n", header)
+			}
+			continue
+		}
+		fmt.Fprintf(out, "%s (%d match%s)\n", header, len(matched), plural(len(matched)))
+		for _, n := range matched {
+			mark := ""
+			if installed[res.Registry.Name+"/"+n] {
+				mark = "  [installed]"
+			}
+			fmt.Fprintf(out, "  %s%s\n", n, mark)
+			total++
+		}
+	}
+	if term != "" && total == 0 {
+		fmt.Fprintf(out, "No images matched %q in any searched registry.\n", term)
+	}
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "es"
+}
+
+func hostOf(url string) string {
+	if i := strings.Index(url, "/"); i >= 0 {
+		return url[:i]
+	}
+	return url
 }
 
 func (a *App) newTagsCommand() *cobra.Command {
