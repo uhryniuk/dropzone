@@ -157,7 +157,10 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	// clobbers the wrapper and orphans the old install. Refuse and
 	// suggest --as (same source+image is a reinstall/update — allowed).
 	// Checked before pulling so a refused install costs nothing.
-	if existing, err := h.store.GetMetadata(pkgName); err == nil {
+	// Force bypasses: the reconciler's use/sync path is an explicit,
+	// diff-printed switch (#16) — old digest dirs are retained and
+	// rollback stays available, so nothing is silently orphaned.
+	if existing, err := h.store.GetMetadata(pkgName); err == nil && !opts.Force {
 		existingImage := existing.Image
 		if existingImage == "" {
 			existingImage = existing.Name

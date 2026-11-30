@@ -2,11 +2,13 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/uhryniuk/dropzone/internal/config"
+	"github.com/uhryniuk/dropzone/internal/ref"
 )
 
 // Manager owns the configured list of registries and routes discovery
@@ -128,56 +130,43 @@ func (m *Manager) Remove(name string) error {
 //
 // Unknown configured-name first segments → ErrRegistryNotFound.
 // Empty ref → ErrEmptyRef.
-func (m *Manager) Resolve(ref string) (*ResolvedRef, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return nil, ErrEmptyRef
+// Resolve parses a reference (v2 grammar via internal/ref — #13: last-@
+// version split, registry aliases, digest pins; legacy colon form
+// property-tested identical against testdata/golden_refs_v01.json) and
+// resolves it against configured registries.
+func (m *Manager) Resolve(input string) (*ResolvedRef, error) {
+	parsed, err := ref.ParseRef(input)
+	if err != nil {
+		if errors.Is(err, ref.ErrEmptyRef) {
+			return nil, ErrEmptyRef
+		}
+		return nil, err
 	}
-
-	image, version := splitTag(ref)
-
-	// Digest-pinned form ("img@sha256:..."): the version part is the
-	// digest, not a tag.
-	if IsDigestRef(version) {
-		return m.resolveSplit(image, "", version)
-	}
-	return m.resolveSplit(image, version, "")
+	return m.resolveParsed(parsed)
 }
 
-// resolveSplit finishes a resolved reference once the image path and
-// version (tag or digest) are known.
-func (m *Manager) resolveSplit(image, tag, digest string) (*ResolvedRef, error) {
-	// Short form: no "/" → use default registry.
-	if !strings.Contains(image, "/") {
+// resolveParsed finishes resolution from a parsed reference.
+func (m *Manager) resolveParsed(p *ref.ParsedRef) (*ResolvedRef, error) {
+	if p.RegistryHint == "" {
 		def, err := m.Default()
 		if err != nil {
 			return nil, err
 		}
-		return &ResolvedRef{Registry: def, Image: image, Tag: tag, Digest: digest}, nil
+		return &ResolvedRef{Registry: def, Image: p.Image, Tag: p.Tag, Digest: p.Digest}, nil
 	}
-
-	firstSlash := strings.Index(image, "/")
-	head := image[:firstSlash]
-	rest := image[firstSlash+1:]
-
-	// Hostname-shaped first segment (contains a dot or a colon) means
-	// the user gave us a fully-qualified URL. Materialize an ephemeral
-	// Registry rather than requiring a prior `dz add registry`.
-	if strings.ContainsAny(head, ".:") {
+	// Host-shaped hint = fully-qualified URL → ephemeral registry;
+	// otherwise a configured registry name. Same rules as v0.1.
+	if strings.ContainsAny(p.RegistryHint, ".:") {
 		return &ResolvedRef{
-			Registry: &Registry{Name: head, URL: head},
-			Image:    rest,
-			Tag:      tag,
-			Digest:   digest,
+			Registry: &Registry{Name: p.RegistryHint, URL: p.RegistryHint},
+			Image:    p.Image, Tag: p.Tag, Digest: p.Digest,
 		}, nil
 	}
-
-	// Plain first segment: configured registry name lookup.
-	reg, err := m.Get(head)
+	reg, err := m.Get(p.RegistryHint)
 	if err != nil {
 		return nil, err
 	}
-	return &ResolvedRef{Registry: reg, Image: rest, Tag: tag, Digest: digest}, nil
+	return &ResolvedRef{Registry: reg, Image: p.Image, Tag: p.Tag, Digest: p.Digest}, nil
 }
 
 // Catalog fetches repositories from the registry, caching the result.
@@ -335,24 +324,6 @@ func (m *Manager) persist() error {
 		return nil
 	}
 	return m.save()
-}
-
-// splitTag separates "name:tag" into (name, tag). Empty tag defaults to
-// "latest". Handles absent colons and tolerates a colon inside a digest
-// spec ("image@sha256:abc") by preferring the last ':' only when it sits
-// after a '/' or at the start.
-func splitTag(ref string) (string, string) {
-	// Digest form: leave it alone (caller currently doesn't use it but
-	// ResolvedRef.FullReference should still emit a valid string).
-	if at := strings.Index(ref, "@"); at >= 0 {
-		return ref[:at], ref[at+1:]
-	}
-	colon := strings.LastIndex(ref, ":")
-	slash := strings.LastIndex(ref, "/")
-	if colon <= slash || colon == -1 {
-		return ref, "latest"
-	}
-	return ref[:colon], ref[colon+1:]
 }
 
 func toRuntime(c *config.RegistryConfig) *Registry {
