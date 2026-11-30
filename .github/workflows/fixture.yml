@@ -49,17 +49,36 @@ jobs:
         id: meta
         run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push (multi-arch)
+      # Quad-platform: linux for containers/CI, darwin so dz ON macOS
+      # installs the seed natively (dropzone runs the binary directly —
+      # no container runtime needed, so darwin entries are consumable
+      # even though no darwin container runtime exists). Also pushes a
+      # linux-only tag so the macOS smoke can assert the honest
+      # platform-error path.
+      - name: Build and push (linux + darwin)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.fixture
+          platforms: linux/amd64,linux/arm64,darwin/amd64,darwin/arm64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/dz-smoke:v${{ steps.meta.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/dz-smoke:latest
+          build-args: |
+            VERSION=${{ github.ref_name }}
+
+      - name: Build and push (linux-only tag, for platform-error tests)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile.fixture
           platforms: linux/amd64,linux/arm64
           push: true
-          provenance: false # keep the index to exactly [linux/amd64, linux/arm64]; provenance attestations add unknown/unknown entries our pull skips but the fixture should stay minimal
+          provenance: false
           tags: |
-            ghcr.io/${{ github.repository_owner }}/dz-smoke:v${{ steps.meta.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/dz-smoke:latest
+            ghcr.io/${{ github.repository_owner }}/dz-smoke:linux-only
           build-args: |
             VERSION=${{ github.ref_name }}
 
