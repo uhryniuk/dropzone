@@ -82,6 +82,10 @@ stops being true, this design expires too.
    prompt — acceptable?
 4. Does `dz-smoke`'s darwin entry mean the default first-run never touches
    the runtime (proposed: yes — passthrough is opt-in for linux-only).
+5. **Servers/stateful tools** (`nginx`, redis): lane B (long-lived
+   container, `--publish` at install, `dz start/stop`) — in v1 scope or
+   deferred? CLI-first (lane A only) is the smaller v1; servers are the
+   most common "wait, I actually need this on mac" case after CLI tools.
 
 ## 8. Traceability
 
