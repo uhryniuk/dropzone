@@ -52,7 +52,9 @@ jobs:
 
       - name: Derive image tag
         id: meta
-        run: echo "tag=${VERSION:-${GITHUB_REF_NAME#v}}" >> "$GITHUB_OUTPUT"
+        # Always strip a leading v: the tag lines re-add it. (Dispatch with
+        # version=v0.2.0 previously produced tag vv0.2.0.)
+        run: v="${VERSION:-${GITHUB_REF_NAME}}"; echo "tag=${v#v}" >> "$GITHUB_OUTPUT"
         env:
           VERSION: ${{ inputs.version }}
 
