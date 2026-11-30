@@ -58,6 +58,8 @@ func (a *App) SetupCommands() *cobra.Command {
 	rootCmd.AddCommand(a.newRemoveCommand())
 	rootCmd.AddCommand(a.newUpdateCommand())
 	rootCmd.AddCommand(a.newSearchCommand())
+	rootCmd.AddCommand(a.newSyncCommand())
+	rootCmd.AddCommand(a.newStatusCommand())
 	rootCmd.AddCommand(a.newTagsCommand())
 	rootCmd.AddCommand(a.newAddCommand())
 	rootCmd.AddCommand(a.newLoginCommand())
