@@ -98,6 +98,10 @@ type PlanOptions struct {
 	// manifest. sync: true. status: true (plan-only view). update:
 	// false (updates never remove).
 	AllowRemoves bool
+	// LocalOnly treats a lock-verified, healthy, digest-matching entry
+	// as up-to-date WITHOUT resolving floating tags (offline status).
+	// sync must leave this false — its job is upstream drift detection.
+	LocalOnly bool
 }
 
 // Reconciler compares desired vs resolved vs disk and applies the delta.
@@ -133,11 +137,31 @@ func (r *Reconciler) Plan(ctx context.Context, opts PlanOptions) (*Plan, error) 
 			continue
 		}
 
-		// Target digest: hard pins need no network; floating tags hit
-		// the resolver (this IS the drift check for floating tags).
+		// Target digest: hard pins need no network. Floating tags hit
+		// the resolver (that IS sync's drift check) — UNLESS LocalOnly
+		// (status default): the lock records the last resolution, so
+		// lock==disk means locally satisfied and status stays offline-
+		// fast (#21 acceptance: import → status clean without network).
 		var target string
 		if spec.Digest != "" {
 			target = spec.Digest
+		} else if opts.LocalOnly {
+			if le, locked := r.Lock.Entries[name]; locked && le.IndexDigest != "" &&
+				st.IndexDigest == le.IndexDigest && st.WrapperHealthy && st.CurrentHealthy {
+				plan.Actions = append(plan.Actions, Action{Kind: NoOp, Name: name, Spec: spec,
+					Target: le.IndexDigest, Reason: "up to date (lock matches disk)"})
+				continue
+			}
+			if r.Resolver == nil {
+				plan.Skipped[name] = "floating tag — no lock resolution and no resolver (run: dz status --check-registry)"
+				continue
+			}
+			t, err := r.Resolver.IndexDigest(ctx, spec, name)
+			if err != nil {
+				plan.Skipped[name] = err.Error()
+				continue
+			}
+			target = t
 		} else {
 			if r.Resolver == nil {
 				plan.Skipped[name] = "floating tag but no resolver configured"
@@ -166,14 +190,22 @@ func (r *Reconciler) Plan(ctx context.Context, opts PlanOptions) (*Plan, error) 
 				Target: target,
 				Reason: repairReason(st)})
 		default:
-			if _, locked := r.Lock.Entries[name]; !locked {
+			le, locked := r.Lock.Entries[name]
+			switch {
+			case !locked:
 				// Disk matches the manifest but the lock never recorded
 				// it (pre-declarative install, or hand-deleted lock):
 				// adopt — lock-only write, no disk mutation.
 				plan.Actions = append(plan.Actions, Action{Kind: Repair, Name: name, Spec: spec,
 					Target: target,
 					Reason: "adopting installed package into lock"})
-			} else {
+			case le.IndexDigest != target:
+				// Lock disagrees with disk despite a healthy install
+				// (hand-edited lock, partial historical write): re-record.
+				plan.Actions = append(plan.Actions, Action{Kind: Repair, Name: name, Spec: spec,
+					Target: target,
+					Reason: "lock out of sync with disk — re-recording"})
+			default:
 				plan.Actions = append(plan.Actions, Action{Kind: NoOp, Name: name, Spec: spec,
 					Target: target, Reason: "up to date"})
 			}
@@ -265,7 +297,10 @@ func (r *Reconciler) Apply(ctx context.Context, plan *Plan) error {
 		if err := r.Mutator.Repair(a.Name); err != nil {
 			return err
 		}
-		if _, locked := r.Lock.Entries[a.Name]; !locked {
+		// Re-record when missing OR stale (digest ≠ what we just
+		// verified on disk) — the lock must end up describing reality.
+		existing, locked := r.Lock.Entries[a.Name]
+		if !locked || existing.IndexDigest != a.Target {
 			st, err := r.Views.PackageState(a.Name)
 			if err != nil {
 				return err

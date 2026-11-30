@@ -145,7 +145,7 @@ func (a *App) newStatusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			plan, err := r.Plan(cmd.Context(), reconcile.PlanOptions{AllowRemoves: true})
+			plan, err := r.Plan(cmd.Context(), reconcile.PlanOptions{AllowRemoves: true, LocalOnly: !checkRegistry})
 			if err != nil {
 				return err
 			}

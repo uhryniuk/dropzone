@@ -379,3 +379,45 @@ func TestApplyRepairsUnhealthyState(t *testing.T) {
 		t.Errorf("repair re-installed: %v", mut.installed)
 	}
 }
+
+func TestPlanLocalOnlyStatusOffline(t *testing.T) {
+	// #21 acceptance: imported state (lock matches disk) is up-to-date
+	// with NO network — the resolver fake errors hard if touched.
+	mut := &fakeMutator{}
+	lock := &manifest.Lock{Entries: map[string]manifest.LockEntry{
+		"jq": {IndexDigest: digA, Platform: "linux/arm64"},
+	}}
+	r, _ := rig(t, testManifest(map[string]manifest.PackageSpec{"jq": jqSpec()}),
+		lock, &fakeViews{states: map[string]State{"jq": healthy(digA)}, known: []string{"jq"}},
+		&fakeResolver{err: errors.New("no network in local-only mode")}, mut)
+
+	plan, err := r.Plan(context.Background(), PlanOptions{LocalOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.HasWork() {
+		t.Errorf("local-only status found work: %+v", plan.Actions)
+	}
+	if len(plan.Skipped) != 0 {
+		t.Errorf("unexpected skips: %+v", plan.Skipped)
+	}
+}
+
+func TestPlanLocalOnlyStaleLockStillResolves(t *testing.T) {
+	// Lock disagrees with disk → local-only can't certify; resolver runs.
+	mut := &fakeMutator{}
+	lock := &manifest.Lock{Entries: map[string]manifest.LockEntry{
+		"jq": {IndexDigest: digB},
+	}}
+	r, _ := rig(t, testManifest(map[string]manifest.PackageSpec{"jq": jqSpec()}),
+		lock, &fakeViews{states: map[string]State{"jq": healthy(digA)}, known: []string{"jq"}},
+		&fakeResolver{digests: map[string]string{"jq": digA}}, mut)
+
+	plan, err := r.Plan(context.Background(), PlanOptions{LocalOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Actions) != 1 || plan.Actions[0].Kind != Repair {
+		t.Errorf("want repair (lock≠disk), got %+v", plan.Actions)
+	}
+}
