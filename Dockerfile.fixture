@@ -20,6 +20,11 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -o /out/dz ./cmd/dropzone
 
 FROM scratch
+# TLS roots: dz verifies signatures against the live Sigstore TUF root and
+# pulls over HTTPS — a scratch image has no system CA store, so the cert
+# bundle from alpine is copied in (keeps the image minimal AND functional).
+COPY --from=alpine:3.20 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/dz /dz
-ENV HOME=/root
+ENV HOME=/root \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ENTRYPOINT ["/dz"]

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -187,7 +188,16 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 		return nil, err
 	}
 
-	staging, err := os.MkdirTemp("", "dz-install-*")
+	// Staging lives UNDER the local store, not the OS temp dir: same
+	// filesystem as packages/<name>/ guarantees shim.Build's rename is
+	// atomic (no cross-device copy fallback), and environments with no
+	// writable /tmp (FROM-scratch containers) still work — the store
+	// tree already exists via LocalStore.Init.
+	tmpRoot := filepath.Join(h.store.BasePath(), "tmp")
+	if err := os.MkdirAll(tmpRoot, 0o700); err != nil {
+		return nil, fmt.Errorf("create staging root: %w", err)
+	}
+	staging, err := os.MkdirTemp(tmpRoot, "install-*")
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
