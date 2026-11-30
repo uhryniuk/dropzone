@@ -36,6 +36,35 @@ natively with no VM — that remains the pure experience. And the execution
 boundary is *moved*, not removed: tools run inside a Linux VM with cwd/home
 as the mounted interface.
 
+## 3.1 Two architectures
+
+**A. Per-call run — stateless CLI tools (v1).** Wrapper execs
+`container run --rm … <image>@<pinned-digest> <args>` per invocation.
+Stateless, digest-pinned, drift/rollback/retention unchanged. Cost:
+~1.3s per call (spike-measured).
+
+**B. Long-lived container — servers/stateful tools.** Ephemeral
+per-call containers die with the main process, so backgrounded daemons
+(nginx, redis) need a persistent per-tool container: created at install
+with ports published explicitly, managed via `dz start/stop`, exec per
+invocation (~50-100ms). Phase 2 for speed; **required for servers**.
+
+## 3.1 The two canonical use cases (operator-clarified)
+
+**1. `ruby main.rb` — script interpreter over host files (lane A).**
+The wrapper bind-mounts cwd and $HOME at identical paths and execs the
+verified interpreter: `container run --rm --user $(id -u):$(id -g)
+-v "$PWD:$PWD" -w "$PWD" -v "$HOME:$HOME" ruby@<pinned> main.rb`.
+Works from any directory; piping and Ctrl+C propagate; files the
+script writes land on the host with mapped ownership (spike-verified).
+Caveats: cross-mount I/O is slower than native; the script runs as
+VM-root (uid-mapped via --user; uid-sensitive tools like npm behave
+differently); paths outside the mounts don't exist in the VM.
+
+**2. `nginx` — servers (lane B).** See §3.1 architecture B: persistent
+container, ports published at install, `dz start/stop nginx` to manage.
+Ephemeral lane cannot serve stateful daemons.
+
 ## 4. Design shape (v1)
 
 - **Trigger:** `dz install` of a linux-only image on darwin/arm64 when the
