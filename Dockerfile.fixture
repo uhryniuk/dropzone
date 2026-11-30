@@ -19,11 +19,15 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -ldflags="-s -w -X github.com/uhryniuk/dropzone/internal/app.Version=${VERSION}" \
     -o /out/dz ./cmd/dropzone
 
+FROM alpine:3 AS certs
+# Fresh CA bundle at BUILD time, not a stale pinned one: the fixture was
+# verifying against alpine:3.20's bundle, which predates Let's Encrypt's
+# newer intermediates (YE1 / ISRG Root YE) — x509 "unknown authority" on
+# perfectly valid certs. apk add pulls the current package every build.
+RUN apk add -q --no-cache ca-certificates
+
 FROM scratch
-# TLS roots: dz verifies signatures against the live Sigstore TUF root and
-# pulls over HTTPS — a scratch image has no system CA store, so the cert
-# bundle from alpine is copied in (keeps the image minimal AND functional).
-COPY --from=alpine:3.20 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/dz /dz
 ENV HOME=/root \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
