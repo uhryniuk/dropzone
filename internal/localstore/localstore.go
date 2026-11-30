@@ -71,6 +71,12 @@ type PackageMetadata struct {
 	// (containing a dot or colon) survive across runs even when no
 	// `dz add registry` ever happened, because update materializes
 	// an ephemeral registry from the same string.
+	// Transport records how this package executes: "" = native
+	// (unpacked rootfs on this host), "apple-container" = macOS
+	// linux-only passthrough through Apple's container runtime
+	// (docs/design/apple-container-execution.md). Native is the
+	// zero value so legacy metadata reads as native.
+	Transport         string               `json:"transport,omitempty"`
 	Registry          string               `json:"registry"`
 	Entrypoint        []string             `json:"entrypoint"`
 	Platform          string               `json:"platform"`
