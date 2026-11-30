@@ -19,6 +19,9 @@ type Registry struct {
 	Name         string
 	URL          string
 	CosignPolicy *CosignPolicy
+	// Enabled mirrors the soft state from config (default true). False =
+	// excluded from sweeps; explicit installs still work.
+	Enabled bool
 }
 
 // CosignPolicy pins the Sigstore signer for a registry.

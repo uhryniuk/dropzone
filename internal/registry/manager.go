@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/uhryniuk/dropzone/internal/config"
@@ -36,10 +37,25 @@ func (m *Manager) Client() *Client {
 	return m.client
 }
 
-// List returns a copy of all configured registries.
+// List returns all configured registries in sweep order (priority
+// ascending, insertion order as tie-break). Disabled entries are included
+// — list renders them with a DISABLED marker (§7.2: visible, never hidden);
+// sweeps filter them out separately via cfg.SweepOrder().
 func (m *Manager) List() []*Registry {
-	out := make([]*Registry, 0, len(m.cfg.Registries))
+	idx := make([]int, 0, len(m.cfg.Registries))
 	for i := range m.cfg.Registries {
+		idx = append(idx, i)
+	}
+	sort.SliceStable(idx, func(a, b int) bool {
+		pa := m.cfg.Registries[idx[a]].PriorityOrDefault(idx[a])
+		pb := m.cfg.Registries[idx[b]].PriorityOrDefault(idx[b])
+		if pa != pb {
+			return pa < pb
+		}
+		return idx[a] < idx[b]
+	})
+	out := make([]*Registry, 0, len(idx))
+	for _, i := range idx {
 		out = append(out, toRuntime(&m.cfg.Registries[i]))
 	}
 	return out
@@ -233,6 +249,76 @@ func (m *Manager) Pull(ctx context.Context, ref *ResolvedRef, stagingDir string)
 // registryByName resolves a configured registry name, or materializes
 // an ephemeral registry for hostname-shaped inputs — the same rule
 // Manager.Resolve uses for install refs.
+// SetEnabled flips a registry's soft enabled state (§3/§4: enable/disable
+// verbs). Never destructive — the entry stays configured and explicitly
+// targeted installs keep working; only sweeps exclude it. Persists.
+func (m *Manager) SetEnabled(name string, enabled bool) error {
+	rc, ok := m.cfg.FindRegistry(name)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrRegistryNotFound, name)
+	}
+	rc.Enabled = &enabled
+	if err := m.persist(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Move adjusts sweep order: "up"/"down" swap with the neighbour in the
+// current order, "top" moves to the front. After the move all entries are
+// renumbered 100+i in the new order (deterministic file state; §4).
+func (m *Manager) Move(name string, dir string) error {
+	if _, ok := m.cfg.FindRegistry(name); !ok {
+		return fmt.Errorf("%w: %q", ErrRegistryNotFound, name)
+	}
+	order := m.List() // sweep-ordered view
+	pos := -1
+	for i, r := range order {
+		if r.Name == name {
+			pos = i
+			break
+		}
+	}
+	switch dir {
+	case "top":
+		if pos == 0 {
+			return fmt.Errorf("registry %q is already first in sweep order", name)
+		}
+		move(order, pos, 0)
+	case "up":
+		if pos == 0 {
+			return fmt.Errorf("registry %q is already first in sweep order", name)
+		}
+		order[pos-1], order[pos] = order[pos], order[pos-1]
+	case "down":
+		if pos == len(order)-1 {
+			return fmt.Errorf("registry %q is already last in sweep order", name)
+		}
+		order[pos], order[pos+1] = order[pos+1], order[pos]
+	default:
+		return fmt.Errorf("unknown direction %q: want up|down|top", dir)
+	}
+	// Persist the new order back into config, renumbered.
+	renumber := 100
+	for _, r := range order {
+		entry, _ := m.cfg.FindRegistry(r.Name)
+		p := renumber
+		entry.Priority = &p
+		renumber++
+	}
+	if err := m.persist(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// move relocates order[from] to index to, shifting the elements between.
+func move(order []*Registry, from, to int) {
+	r := order[from]
+	copy(order[to+1:], order[to:from+1])
+	order[to] = r
+}
+
 func (m *Manager) registryByName(name string) (*Registry, error) {
 	reg, err := m.Get(name)
 	if err == nil {
@@ -270,7 +356,7 @@ func splitTag(ref string) (string, string) {
 }
 
 func toRuntime(c *config.RegistryConfig) *Registry {
-	r := &Registry{Name: c.Name, URL: c.URL}
+	r := &Registry{Name: c.Name, URL: c.URL, Enabled: c.IsEnabled()}
 	if c.CosignPolicy != nil {
 		r.CosignPolicy = &CosignPolicy{
 			Issuer:        c.CosignPolicy.Issuer,
@@ -281,7 +367,7 @@ func toRuntime(c *config.RegistryConfig) *Registry {
 }
 
 func toConfig(r *Registry) config.RegistryConfig {
-	out := config.RegistryConfig{Name: r.Name, URL: r.URL}
+	out := config.RegistryConfig{Name: r.Name, URL: r.URL, Enabled: &r.Enabled}
 	if r.CosignPolicy != nil {
 		out.CosignPolicy = &config.CosignPolicy{
 			Issuer:        r.CosignPolicy.Issuer,

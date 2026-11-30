@@ -187,3 +187,68 @@ func TestLoadBackfillsSeededRegistryWhenFileHasNone(t *testing.T) {
 		t.Error("backfilled chainguard entry should carry its cosign policy")
 	}
 }
+
+// --- #47: enable/priority schema round-trip + migration ---
+
+func TestConfigRoundTripEnabledPriority(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	disabled := false
+	pri := 42
+	orig := &Config{
+		LocalStorePath:  dir,
+		DefaultRegistry: "greata",
+		Registries: []RegistryConfig{
+			{Name: "greata", URL: "git.greatape.dev/dilly", Enabled: &disabled, Priority: &pri},
+			{Name: "main", URL: "ghcr.io/org"}, // nil enabled → enabled; nil priority → defaulted
+		},
+	}
+	if err := orig.Save(path); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Registries[0].IsEnabled() {
+		t.Errorf("greata IsEnabled: got true, want false")
+	}
+	if p := cfg.Registries[0].PriorityOrDefault(0); p != 42 {
+		t.Errorf("greata priority: got %d, want 42", p)
+	}
+	if !cfg.Registries[1].IsEnabled() {
+		t.Errorf("main IsEnabled: got false, want true (nil = enabled)")
+	}
+	if p := cfg.Registries[1].PriorityOrDefault(1); p != 101 {
+		t.Errorf("main priority: got %d, want 101 (100+idx default)", p)
+	}
+}
+
+func TestLegacyConfigMigrates(t *testing.T) {
+	// A pre-#47 config: no enabled/priority keys anywhere.
+	legacy := `
+local_store_path: /tmp/dz
+default_registry: old
+registries:
+  - name: old
+    url: ghcr.io/old
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy: %v", err)
+	}
+	if !cfg.Registries[0].IsEnabled() {
+		t.Errorf("legacy entry IsEnabled: got false, want true (migration default)")
+	}
+	if p := cfg.Registries[0].PriorityOrDefault(0); p != 100 {
+		t.Errorf("legacy priority: got %d, want 100", p)
+	}
+	if ordered := cfg.SweepOrder(); len(ordered) != 1 {
+		t.Errorf("SweepOrder: got %d, want 1", len(ordered))
+	}
+}

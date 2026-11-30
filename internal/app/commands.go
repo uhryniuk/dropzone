@@ -88,8 +88,54 @@ own cosign policy — adding a registry is not trusting it.`,
 	cmd.AddCommand(a.newAddRegistryCommand("add"))
 	cmd.AddCommand(a.newListRegistriesCommand("list", []string{"ls"}))
 	cmd.AddCommand(a.newRemoveRegistryCommand("remove", []string{"rm"}))
+	cmd.AddCommand(a.newRegistryEnableCommand("enable", true))
+	cmd.AddCommand(a.newRegistryEnableCommand("disable", false))
+	cmd.AddCommand(a.newRegistryMoveCommand())
 	cmd.AddCommand(a.newRegistryReposCommand())
 	return cmd
+}
+
+// newRegistryEnableCommand wires dz registry enable|disable <name> — the
+// soft state verbs from design §4. Disabled registries stay configured and
+// explicitly installable; only sweeps exclude them.
+func (a *App) newRegistryEnableCommand(use string, enabled bool) *cobra.Command {
+	verb := "Enabling"
+	if !enabled {
+		verb = "Disabling"
+	}
+	return &cobra.Command{
+		Use:   use + " <name>",
+		Short: verb + " a registry for sweeps",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := a.RegistryManager.SetEnabled(args[0], enabled); err != nil {
+				return err
+			}
+			if enabled {
+				fmt.Fprintf(cmd.OutOrStdout(), "Enabled %s (included in search sweeps)\n", args[0])
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Disabled %s (excluded from sweeps; explicit installs still work)\n", args[0])
+			}
+			return nil
+		},
+	}
+}
+
+// newRegistryMoveCommand wires dz registry move <name> up|down|top —
+// sweep-order adjustment (podman-style order-as-precedence; design §4).
+func (a *App) newRegistryMoveCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "move <name> up|down|top",
+		Short: "Adjust a registry's sweep order",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := a.RegistryManager.Move(args[0], args[1]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Moved %s %s\n", args[0], args[1])
+			return nil
+		},
+	}
 }
 
 func (a *App) newRegistryReposCommand() *cobra.Command {
@@ -389,14 +435,14 @@ func (a *App) newListRegistriesCommand(use string, aliases []string) *cobra.Comm
 		Aliases: aliases,
 		Short:   "List configured registries",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			regs := a.RegistryManager.List()
+			regs := a.RegistryManager.List() // sweep order
 			if len(regs) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "No registries configured.")
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "NAME\tURL\tPOLICY\tDEFAULT")
-			for _, r := range regs {
+			fmt.Fprintln(w, "ORDER\tNAME\tURL\tPOLICY\tDEFAULT\tSTATE")
+			for i, r := range regs {
 				policy := "none"
 				if r.CosignPolicy != nil {
 					policy = "custom"
@@ -408,7 +454,11 @@ func (a *App) newListRegistriesCommand(use string, aliases []string) *cobra.Comm
 				if r.Name == a.Config.DefaultRegistry {
 					def = "*"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.Name, r.URL, policy, def)
+				state := "enabled"
+				if !r.Enabled {
+					state = "DISABLED"
+				}
+				fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i+1, r.Name, r.URL, policy, def, state)
 			}
 			return w.Flush()
 		},
