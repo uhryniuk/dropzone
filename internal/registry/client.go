@@ -152,6 +152,55 @@ type ResolvedImage struct {
 	img  v1.Image
 }
 
+// IndexDescriptor is the platform-neutral resolution result for the
+// apple-container transport: the canonical (tag-resolved index) digest
+// plus whether the list contains a linux/arm64 child — the platform the
+// macOS VM executes. No layer fetches, nothing written to disk.
+type IndexDescriptor struct {
+	IndexDigest   string
+	HasLinuxArm64 bool
+	Entrypoint    []string // from the linux/arm64 child config, when readable
+}
+
+// ResolveIndexDescriptor resolves the reference to its index digest and
+// checks linux/arm64 availability WITHOUT selecting a host platform
+// child (the darwin host has none — that is the point of the
+// transport). Verified-before-pull applies unchanged: the caller
+// verifies the index digest, then the runtime pulls exactly that digest.
+func (c *Client) ResolveIndexDescriptor(ctx context.Context, ref *ResolvedRef) (*IndexDescriptor, error) {
+	full := ref.FullReference()
+	parsed, err := name.ParseReference(full)
+	if err != nil {
+		return nil, fmt.Errorf("parse reference %q: %w", full, err)
+	}
+	opts := append([]gcrremote.Option(nil), c.opts...)
+	opts = append(opts, gcrremote.WithContext(ctx))
+
+	desc, err := gcrremote.Get(parsed, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("fetch descriptor %s: %w", full, err)
+	}
+	out := &IndexDescriptor{IndexDigest: desc.Digest.String()}
+
+	index, err := desc.ImageIndex()
+	if err != nil {
+		// Not a manifest list (single-platform image): the runtime can
+		// still run it; arm64 presence is assumed (runtime reports).
+		return out, nil
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return nil, fmt.Errorf("read index manifest: %w", err)
+	}
+	for _, m := range manifest.Manifests {
+		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "arm64" {
+			out.HasLinuxArm64 = true
+			break
+		}
+	}
+	return out, nil
+}
+
 // ResolveDescriptor resolves a reference to its tag-resolved digest and
 // platform child WITHOUT fetching layers or writing anything to disk.
 // Only manifests and the image config are read (into memory). This is

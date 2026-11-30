@@ -81,11 +81,28 @@ type InstallOptions struct {
 	// Force re-installs even when the resolved digest matches the
 	// currently installed one.
 	Force bool
+	// Passthrough gates the apple-container transport for linux-only
+	// images on darwin (#56). "ask" (default) prompts via
+	// PassthroughConfirm; "never" keeps the honest platform error;
+	// "always" routes without prompting. Empty = ask.
+	Passthrough PassthroughMode
+	// PassthroughConfirm is the ask-mode prompt (TTY-backed in the app
+	// layer). Nil/absent + "ask" = decline (non-interactive safety).
+	PassthroughConfirm func() bool
 }
 
-// InstallResult summarizes a completed install. Returned to the CLI so
-// it can print a structured success message instead of re-deriving state
-// from disk.
+// PassthroughPermitted applies the mode + confirm callback.
+func (o InstallOptions) PassthroughPermitted() bool {
+	switch o.Passthrough {
+	case PassthroughAlways:
+		return true
+	case PassthroughNever:
+		return false
+	default:
+		return o.PassthroughConfirm != nil && o.PassthroughConfirm()
+	}
+}
+
 type InstallResult struct {
 	Name              string
 	Tag               string
@@ -132,8 +149,21 @@ func (h *PackageHandler) InstallPackage(ctx context.Context, ref string, opts In
 	res, err := h.registries.Client().ResolveDescriptor(ctx, resolved)
 	if err != nil {
 		err = annotatePullError(err, resolved.Registry.URL)
+		if errors.Is(err, registry.ErrNoMatchingPlatform) &&
+			util.HostOS() == "darwin" && opts.PassthroughPermitted() && ContainerRuntimeAvailable() {
+			// Linux-only image on darwin + Apple's runtime present +
+			// user permitted the transport → the apple-container
+			// materializer (#56). Native installs for darwin-entry
+			// images are unchanged and always preferred.
+			util.LogInfo("linux-only image; routing through the apple-container transport (per config)")
+			return h.InstallPassthrough(ctx, ref, opts)
+		}
 		if errors.Is(err, registry.ErrNoMatchingPlatform) {
-			err = fmt.Errorf("%w\n  (the image ships no %s entry — dropzone installs only platform-matching images; no emulation)", err, util.HostPlatform())
+			err = fmt.Errorf("%w\n  (the image ships no %s entry — dropzone installs only platform-matching images; no emulation)",
+				err, util.HostPlatform())
+			if util.HostOS() == "darwin" && ContainerRuntimeAvailable() {
+				err = fmt.Errorf("%w\n  tip: this image can run via the apple-container transport — set passthrough_mode: always (or re-run to be asked, once confirmed)", err)
+			}
 		}
 		return nil, fmt.Errorf("resolve descriptor: %w", err)
 	}

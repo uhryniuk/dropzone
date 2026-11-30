@@ -23,6 +23,11 @@ func (h *PackageHandler) RepairPackage(name string) error {
 	if err != nil {
 		return err
 	}
+	if meta.Transport == TransportAppleContainer {
+		// Passthrough packages have no rootfs to re-identify — the
+		// wrapper is regenerated from metadata (digest-pinned).
+		return h.repairPassthrough(name)
+	}
 	// CurrentDigestDir returns the symlink TARGET (relative to the
 	// package dir), not an absolute path — resolve it (same as doctor).
 	target, err := h.store.CurrentDigestDir(name)

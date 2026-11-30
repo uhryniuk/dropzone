@@ -343,6 +343,13 @@ func (a *App) newInstallCommand() *cobra.Command {
 				AllowUnsigned: allowUnsigned || a.Config.AlwaysAllowUnsigned,
 				As:            asName,
 				Force:         force,
+				Passthrough:   passthroughMode(a.Config.PassthroughMode),
+				PassthroughConfirm: func() bool {
+					if !isTTY() {
+						return false // non-interactive: decline (never silent)
+					}
+					return confirm(cmd, "Image is linux-only; Apple container runtime detected. Install with passthrough?")
+				},
 			})
 			if err != nil {
 				if errors.Is(err, packagehandler.ErrAlreadyInstalled) {
@@ -415,15 +422,19 @@ func (a *App) newListCommand() *cobra.Command {
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "NAME\tTAG\tDIGEST\tSOURCE\tSIGNED\tINSTALLED")
+			fmt.Fprintln(w, "NAME\tTAG\tDIGEST\tSOURCE\tSIGNED\tTRANSPORT\tINSTALLED")
 			for _, p := range pkgs {
 				signed := "no"
 				if p.SignatureVerified {
 					signed = "yes"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+				transport := "native"
+				if p.Transport != "" {
+					transport = p.Transport
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 					p.Name, p.Tag, shortDigest(p.Digest),
-					a.packageSource(p), signed,
+					a.packageSource(p), signed, transport,
 					p.InstalledAt.Format("2006-01-02 15:04"))
 			}
 			return w.Flush()
@@ -1296,6 +1307,22 @@ func onPath(dir string) bool {
 // on interactive terminals, prompt once for a short alias (empty answer
 // keeps the URL); non-interactive callers get the URL verbatim —
 // scripts never block on a prompt (design §7.1).
+// passthroughMode normalizes the config value; empty/unknown = ask.
+func passthroughMode(cfg string) packagehandler.PassthroughMode {
+	switch packagehandler.PassthroughMode(cfg) {
+	case packagehandler.PassthroughAlways:
+		return packagehandler.PassthroughAlways
+	case packagehandler.PassthroughNever:
+		return packagehandler.PassthroughNever
+	default:
+		return packagehandler.PassthroughAsk
+	}
+}
+
+func isTTY() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
 func resolveRegistryAlias(in io.Reader, out io.Writer, url string) string {
 	if !term.IsTerminal(int(syscall.Stdin)) {
 		return url

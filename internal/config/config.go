@@ -95,6 +95,12 @@ type Config struct {
 	//   "keep_all": never prune (accumulates disk usage).
 	Retention string `yaml:"retention,omitempty"`
 
+	// PassthroughMode gates the apple-container transport for
+	// linux-only images on darwin (#56): "" / "ask" (confirm per
+	// install), "always", "never". Design:
+	// docs/design/apple-container-execution.md §7.2.
+	PassthroughMode string `yaml:"passthrough_mode,omitempty"`
+
 	// AlwaysAllowUnsigned, when true, behaves as if every `dz install`
 	// invocation passed `--allow-unsigned`. Lets users opt out of the
 	// per-install flag when they're knowingly running against
