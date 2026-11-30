@@ -1,9 +1,9 @@
 package registry
 
 import (
-	"sort"
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/uhryniuk/dropzone/internal/config"

@@ -19,7 +19,12 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -ldflags="-s -w -X github.com/uhryniuk/dropzone/internal/app.Version=${VERSION}" \
     -o /out/dz ./cmd/dropzone
 
-FROM alpine:3 AS certs
+# Pinned to BUILDPLATFORM: alpine publishes no darwin variants, so an
+# unpinned FROM cannot resolve when buildx builds the darwin/arm64 (+amd64)
+# variants of the quad-platform fixture. The CA bundle is a
+# platform-independent text file — producing it on the builder's native
+# platform and copying it into every variant is exactly right.
+FROM --platform=$BUILDPLATFORM alpine:3 AS certs
 # Fresh CA bundle at BUILD time, not a stale pinned one: the fixture was
 # verifying against alpine:3.20's bundle, which predates Let's Encrypt's
 # newer intermediates (YE1 / ISRG Root YE) — x509 "unknown authority" on

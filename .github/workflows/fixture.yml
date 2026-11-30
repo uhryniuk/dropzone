@@ -15,6 +15,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to stamp into the image (and derive the image tag from). Defaults to the dispatch ref name."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -47,7 +52,9 @@ jobs:
 
       - name: Derive image tag
         id: meta
-        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: echo "tag=${VERSION:-${GITHUB_REF_NAME#v}}" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ inputs.version }}
 
       # Quad-platform: linux for containers/CI, darwin so dz ON macOS
       # installs the seed natively (dropzone runs the binary directly —
@@ -67,7 +74,7 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/dz-smoke:v${{ steps.meta.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/dz-smoke:latest
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ inputs.version || github.ref_name }}
 
       - name: Build and push (linux-only tag, for platform-error tests)
         uses: docker/build-push-action@v6
@@ -80,7 +87,7 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/dz-smoke:linux-only
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ inputs.version || github.ref_name }}
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
