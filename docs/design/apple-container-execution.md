@@ -1,6 +1,6 @@
 # Design: Apple `container` runtime as an optional macOS execution backend
 
-Status: PROPOSED — spike-grounded (hands-on Nov 29, see §2). Supersedes the
+Status: ACCEPTED — all §7 decisions recorded (operator, 2026-11-29). Spike-grounded (hands-on Nov 29, see §2). Supersedes the
 rejected docker-passthrough design (PR #54, rejected unmerged) for macOS;
 NOT a revival of it — the differentiator is first-party-ness, and the
 boundaries are now measured instead of imagined.
@@ -61,9 +61,19 @@ Caveats: cross-mount I/O is slower than native; the script runs as
 VM-root (uid-mapped via --user; uid-sensitive tools like npm behave
 differently); paths outside the mounts don't exist in the VM.
 
-**2. `nginx` — servers (lane B).** See §3.1 architecture B: persistent
-container, ports published at install, `dz start/stop nginx` to manage.
-Ephemeral lane cannot serve stateful daemons.
+**2. `nginx` — servers (lane B).** Persistent per-tool container, and the
+port model is deliberately rigid (operator decision, §7.5): **ports map
+1:1 to the Mac host — same number, or fail.** Port sources come from the
+image's EXPOSE declarations; if the host port is occupied the install
+fails telling you exactly what to stop. No remapping, no fallbacks, no
+ranges — the goal is that people forget a container runner exists, and
+nothing says "there is a runner" like a surprise `8081`.
+
+Lifecycle mirrors a native dev process: `nginx` runs **foreground**
+(Ctrl+C stops it — the `npm run dev` model), `--detach` backgrounds it,
+and `dz stop nginx` stops a detached one. Image has no EXPOSE and needs
+ports? It can't be a passthrough server — documented constraint, not a
+config flag.
 
 ## 4. Design shape (v1)
 
@@ -102,19 +112,23 @@ stops being true, this design expires too.
 - Root inside the VM: the tool runs as VM-root with mounted-host access.
   Same writability blast radius as native (HOME), different isolation shape.
 
-## 7. Decisions requested
+## 7. Decisions (operator, 2026-11-29 — all answered)
 
-1. Proceed with the v1 shape (§4) as a v0.4 feature, after the declarative
-   core?
-2. Opt-in UX: per-install confirm + remembered (proposed) — yes?
-3. Seed `container registry login` from dz's stored creds with a consent
-   prompt — acceptable?
-4. Does `dz-smoke`'s darwin entry mean the default first-run never touches
-   the runtime (proposed: yes — passthrough is opt-in for linux-only).
-5. **Servers/stateful tools** (`nginx`, redis): lane B (long-lived
-   container, `--publish` at install, `dz start/stop`) — in v1 scope or
-   deferred? CLI-first (lane A only) is the smaller v1; servers are the
-   most common "wait, I actually need this on mac" case after CLI tools.
+1. **v1 shape → ACCEPTED**, as a v0.4 feature after the declarative core.
+2. **Per-install confirm, remembered per registry** (`ask|always|never`,
+   default `ask`) → ACCEPTED.
+3. **Seed `container registry login` from dz's stored credentials with an
+   explicit consent prompt** → ACCEPTED (secrets never copied silently).
+4. **Default first-run never touches the runtime** → ACCEPTED (darwin-entry
+   images like the seed install natively; passthrough is opt-in for
+   linux-only).
+5. **Servers in scope** → ACCEPTED, with a deliberately rigid port model:
+   **EXPOSE-driven, 1:1 same-port mapping to the Mac host, fail-if-taken,
+   no remapping/fallbacks/ranges** ("we just want people to forget there
+   is a container runner"). Foreground default (Ctrl+C lifecycle,
+   dev-server model), `--detach` for background, `dz stop <name>` for
+   detached. Images without EXPOSE cannot be passthrough servers —
+   documented constraint, not a config flag.
 
 ## 8. Traceability
 
