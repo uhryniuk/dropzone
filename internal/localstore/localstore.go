@@ -76,6 +76,9 @@ type PackageMetadata struct {
 	// linux-only passthrough through Apple's container runtime
 	// (docs/design/apple-container-execution.md). Native is the
 	// zero value so legacy metadata reads as native.
+	// Ports is the lane-B port contract (EXPOSE-derived, 1:1 host
+	// mapping). Empty = lane A (stateless CLI).
+	Ports             []string             `json:"ports,omitempty"`
 	Transport         string               `json:"transport,omitempty"`
 	Registry          string               `json:"registry"`
 	Entrypoint        []string             `json:"entrypoint"`

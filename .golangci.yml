@@ -20,5 +20,7 @@ linters:
         text: "Error return value of `fmt.(Fprint|Fprintln|Fprintf)` is not checked"
       - path: internal/app/import.go
         text: "Error return value of `fmt.(Fprint|Fprintln|Fprintf)` is not checked"
+      - path: internal/app/containerctl.go
+        text: "Error return value of `fmt.(Fprint|Fprintln|Fprintf)` is not checked"
       - path: internal/app/cli_update_test.go
         text: "Error return value"

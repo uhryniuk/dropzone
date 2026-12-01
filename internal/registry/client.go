@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -160,6 +162,10 @@ type IndexDescriptor struct {
 	IndexDigest   string
 	HasLinuxArm64 bool
 	Entrypoint    []string // from the linux/arm64 child config, when readable
+	// ExposedPorts is the linux/arm64 child config's EXPOSE set
+	// ("80", "443") — the lane-B port contract (#57: 1:1 same-port to
+	// the host, fail-if-taken, no remapping).
+	ExposedPorts []string
 }
 
 // ResolveIndexDescriptor resolves the reference to its index digest and
@@ -195,10 +201,47 @@ func (c *Client) ResolveIndexDescriptor(ctx context.Context, ref *ResolvedRef) (
 	for _, m := range manifest.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == "arm64" {
 			out.HasLinuxArm64 = true
+			// Read the child's CONFIG only (no layers) for EXPOSE +
+			// Entrypoint: the lane-B port contract and identity.
+			if child, err := index.Image(m.Digest); err == nil {
+				if cfgFile, err := child.ConfigFile(); err == nil {
+					for port := range cfgFile.Config.ExposedPorts {
+						// EXPOSE entries carry a "/tcp" (or "/udp")
+						// protocol suffix — strip it: the lane-B
+						// contract maps TCP port numbers 1:1.
+						if i := strings.Index(port, "/"); i >= 0 {
+							port = port[:i]
+						}
+						out.ExposedPorts = append(out.ExposedPorts, port)
+					}
+					out.Entrypoint = cfgFile.Config.Entrypoint
+				}
+			}
 			break
 		}
 	}
+	sortPorts(out.ExposedPorts)
 	return out, nil
+}
+
+// sortPorts numeric-sorts port strings ("443" < "8080"); non-numeric
+// (shouldn't happen for EXPOSE) sort last, lexicographically.
+func sortPorts(ports []string) {
+	sort.Slice(ports, func(i, j int) bool {
+		pi, pj := portNum(ports[i]), portNum(ports[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return ports[i] < ports[j]
+	})
+}
+
+func portNum(p string) int {
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 1 << 30
+	}
+	return n
 }
 
 // ResolveDescriptor resolves a reference to its tag-resolved digest and

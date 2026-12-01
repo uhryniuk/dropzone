@@ -204,3 +204,11 @@ func TestClientDigestRead(t *testing.T) {
 		t.Errorf("digest: got %q, want %q", got, wantDigest)
 	}
 }
+
+func TestSortPortsNumeric(t *testing.T) {
+	ports := []string{"8080", "80", "443"}
+	sortPorts(ports)
+	if ports[0] != "80" || ports[1] != "443" || ports[2] != "8080" {
+		t.Errorf("numeric sort: %v (lexicographic would be 443,8080,80)", ports)
+	}
+}
