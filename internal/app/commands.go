@@ -64,6 +64,7 @@ func (a *App) SetupCommands() *cobra.Command {
 	rootCmd.AddCommand(a.newImportCommand())
 	rootCmd.AddCommand(a.newContainerStartCommand())
 	rootCmd.AddCommand(a.newContainerStopCommand())
+	rootCmd.AddCommand(a.newTransportExecCommand())
 	rootCmd.AddCommand(a.newTagsCommand())
 	rootCmd.AddCommand(a.newAddCommand())
 	rootCmd.AddCommand(a.newLoginCommand())

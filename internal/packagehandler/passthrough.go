@@ -136,40 +136,29 @@ func (h *PackageHandler) InstallPassthrough(ctx context.Context, ref string, opt
 // (--publish host=container, fail-if-taken enforced by the runtime at
 // start) and intercepts a leading --detach to background via dz start.
 // transport= marker keeps repair/audit transport-aware.
+// GeneratePassthroughWrapper routes through `dz transport-exec` — the
+// sandbox manager (start-on-demand, warm exec, lazy 30m reap). The
+// digest/mount/uid/port contract moved INTO dz (transport-exec) so
+// repeated commands skip the VM boot entirely; the wrapper stays a
+// two-line shim. fullRef/digest/ports are baked into the METADATA at
+// install (this function keeps them in the marker for audit only).
 func GeneratePassthroughWrapper(name, fullRef, digest string, ports []string) string {
 	marker := fmt.Sprintf("%s %s %s transport=%s", shim.Marker, name, digest, TransportAppleContainer)
 
-	var publish string
+	// Lane B (EXPOSE non-empty): keep the --detach intercept routing to
+	// dz start (the persistent port-publishing container).
 	if len(ports) > 0 {
-		// -p host:container with the SAME number both sides. If the
-		// host port is occupied the runtime refuses and the user sees
-		// the exact port — no remapping ever.
-		var flags strings.Builder
-		for _, p := range ports {
-			fmt.Fprintf(&flags, " -p %s:%s", p, p)
-		}
-		publish = flags.String()
-
-		// Dev-server lifecycle (#57): foreground default (Ctrl+C stops
-		// it, npm-run-dev model); leading --detach backgrounds via the
-		// persistent container managed by dz start/stop.
 		return fmt.Sprintf(`#!/bin/sh
 %s
 if [ "$1" = "--detach" ]; then shift; exec dz start %s; fi
-exec container run --rm --user "$(id -u):$(id -g)" \
-  -v "$PWD:$PWD" -w "$PWD" \
-  -v "$HOME:$HOME" \%s
-  %s@%s "$@"
-`, marker, name, publish, fullRef, digest)
+exec dz transport-exec %s -- "$@"
+`, marker, name, name)
 	}
 
 	return fmt.Sprintf(`#!/bin/sh
 %s
-exec container run --rm --user "$(id -u):$(id -g)" \
-  -v "$PWD:$PWD" -w "$PWD" \
-  -v "$HOME:$HOME" \
-  %s@%s "$@"
-`, marker, fullRef, digest)
+exec dz transport-exec %s -- "$@"
+`, marker, name)
 }
 
 // checkHostPortsFree fails the install naming any occupied port — the

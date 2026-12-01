@@ -4,29 +4,29 @@ Usage:
   dropzone [command]
 
 Available Commands:
-  add         Add resources (registries)
-  completion  Generate the autocompletion script for the specified shell
-  doctor      Check dropzone state for inconsistencies
-  help        Help about any command
-  import      Migrate existing installs into dz.yaml + dz.lock.yaml
-  install     Install a package from an OCI registry
-  list        List installed packages
-  login       Save credentials for a private OCI registry
-  logout      Remove saved credentials for a registry
-  path        Manage shell PATH integration for ~/.dropzone/bin
-  purge       Wipe the entire ~/.dropzone directory
-  registry    Manage OCI registries as package sources
-  remove      Remove an installed package
-  rollback    Restore a package's previous installation
-  search      Search package sources (federated across enabled registries)
-  start       Start a passthrough server in the background
-  status      Drift table: manifest vs lock vs disk
-  stop        Stop a detached passthrough server
-  sync        Reconcile installed packages to dz.yaml
-  tags        List available tags for an image
-  update      Check installed packages against their source registries
-  use         Install a tool and pin it in dz.yaml (mise-style)
-  version     Print the dropzone version
+  add            Add resources (registries)
+  completion     Generate the autocompletion script for the specified shell
+  doctor         Check dropzone state for inconsistencies
+  help           Help about any command
+  import         Migrate existing installs into dz.yaml + dz.lock.yaml
+  install        Install a package from an OCI registry
+  list           List installed packages
+  login          Save credentials for a private OCI registry
+  logout         Remove saved credentials for a registry
+  path           Manage shell PATH integration for ~/.dropzone/bin
+  purge          Wipe the entire ~/.dropzone directory
+  registry       Manage OCI registries as package sources
+  remove         Remove an installed package
+  rollback       Restore a package's previous installation
+  search         Search package sources (federated across enabled registries)
+  start          Start a passthrough server in the background
+  status         Drift table: manifest vs lock vs disk
+  stop           Stop a detached passthrough server
+  sync           Reconcile installed packages to dz.yaml
+  tags           List available tags for an image
+  update         Check installed packages against their source registries
+  use            Install a tool and pin it in dz.yaml (mise-style)
+  version        Print the dropzone version
 
 Flags:
   -h, --help   help for dropzone
