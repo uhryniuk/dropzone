@@ -75,16 +75,18 @@ jobs:
           cat "$HOME/.dropzone/packages/dz-smoke/"*/metadata.json
           jq -e '.signature_verified == true' "$HOME/.dropzone/packages/dz-smoke/"*/metadata.json
 
-      # Regression canary for #1: an unchanged multi-arch tag must NOT
-      # report same-tag drift. If this fails, install/update digest
-      # identity has diverged again.
+      # Regression canary for #1: an unchanged tag must NOT report
+      # SAME-TAG drift (digest identity divergence). "newer tag" hints
+      # are legitimate now that fixture.yml publishes real semver tags
+      # (v0.2.0) alongside latest — reporting them is correct update
+      # behavior, not a regression (#69).
       - name: Drift check is clean on unchanged tags
         if: matrix.happy_path == 'true'
         run: |
           ./dz update --check 2>&1 | tee update.log
           cat update.log
-          if grep -qE "same-tag rebuild|newer tag" update.log; then
-            echo "::error::drift reported for an unchanged tag (digest identity regression)"
+          if grep -qE "same-tag rebuild" update.log; then
+            echo "::error::same-tag drift reported for an unchanged tag (digest identity regression)"
             exit 1
           fi
 
