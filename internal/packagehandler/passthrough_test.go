@@ -7,24 +7,21 @@ import (
 )
 
 func TestGeneratePassthroughWrapperShape(t *testing.T) {
+	// Sandbox era: the wrapper is a 2-line shim routing through dz
+	// transport-exec — the digest/mount/uid/port contract lives in dz
+	// (TransportExec reads metadata). The wrapper keeps the audit
+	// marker with the pinned digest.
 	w := GeneratePassthroughWrapper("hello-dz", "git.greatape.dev/dilly/hello-dz", "sha256:"+strings.Repeat("ab", 32), nil)
 	for _, want := range []string{
 		"# dropzone-wrapper hello-dz sha256:" + strings.Repeat("ab", 32) + " transport=apple-container",
-		`exec container run --rm --user "$(id -u):$(id -g)"`,
-		`-v "$PWD:$PWD" -w "$PWD"`,
-		`-v "$HOME:$HOME"`,
-		"git.greatape.dev/dilly/hello-dz@sha256:",
+		`exec dz transport-exec hello-dz -- "$@"`,
 	} {
 		if !strings.Contains(w, want) {
 			t.Errorf("wrapper missing %q:\n%s", want, w)
 		}
 	}
-	// Digest-pinned: the tag must NOT appear (exact bytes only).
-	if strings.HasSuffix(strings.TrimSpace(w), "latest") {
-		t.Errorf("wrapper not digest-pinned:\n%s", w)
-	}
-	// Lane A (no ports): no publish flags, no detach intercept.
-	if strings.Contains(w, "-p ") || strings.Contains(w, "--detach") {
+	// Lane A (no ports): no detach intercept.
+	if strings.Contains(w, "--detach") {
 		t.Errorf("lane-A wrapper has lane-B bits:\n%s", w)
 	}
 }
@@ -33,12 +30,12 @@ func TestGeneratePassthroughWrapperLaneB(t *testing.T) {
 	// Server lane (#57): EXPOSE ports → 1:1 -p flags (same number both
 	// sides), --detach intercept routes to dz start, Ctrl+C = foreground
 	// container exit (npm-run-dev model).
+	// -p pairs moved INTO dz (sandbox start publishes EXPOSE 1:1 from
+	// metadata); the wrapper keeps the detach intercept → dz start.
 	w := GeneratePassthroughWrapper("nginx", "ghcr.io/org/nginx", "sha256:"+strings.Repeat("cd", 32), []string{"80", "443"})
 	for _, want := range []string{
-		`-p 80:80`,
-		`-p 443:443`,
 		`if [ "$1" = "--detach" ]; then shift; exec dz start nginx; fi`,
-		`ghcr.io/org/nginx@sha256:`,
+		`exec dz transport-exec nginx -- "$@"`,
 	} {
 		if !strings.Contains(w, want) {
 			t.Errorf("lane-B wrapper missing %q:\n%s", want, w)
